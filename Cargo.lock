@@ -1214,8 +1214,12 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "rvbench-metal-interface",
+ "rvbench-runtime-interface",
  "rvbench-worker-contract",
  "rvbench-worker-engine",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

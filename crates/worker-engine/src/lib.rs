@@ -5,6 +5,11 @@
 //! - 本 crate **不得**出现任何厂家名或板卡常量（红线 3）；
 //! - 准入、状态机、租约、outbox、HTTP 只在这里实现一份，厂家不得复制（红线 12）；
 //! - 装配入口是 `WorkerBuilder`，厂家通过 `Metal` + `Box<dyn RuntimeProvider>` 注入。
-//!
-//! **Phase 0 状态**：空壳。`config` / `pipeline` 在 Phase 2 落地，`executor` / `control` /
-//! `http` 在 Phase 3，`flags` 在 Phase 5。
+
+pub mod config;
+pub mod flags;
+pub mod pipeline;
+
+pub use config::EngineConfig;
+pub use flags::{FlagKey, FlagSpec, Flags};
+pub use pipeline::{Catalogue, Pipeline};
