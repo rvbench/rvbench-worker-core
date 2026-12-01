@@ -267,7 +267,13 @@ impl Pipeline {
         let Some(bench) = prepared.bench.as_ref() else {
             return;
         };
-        let budget = self.capture_budget(&prepared.runtime);
+        let mut budget = self.capture_budget(&prepared.runtime);
+        // 旧 hw/mod.rs 的口径：中位延迟超过 repeat_above_ms 只采一轮，别让大 kernel
+        // 重复采样把 job 拖成预算超支。metal 的 capture 拿不到 median（只拿 invocation），
+        // 所以在 engine 这一层用 CaptureBudget::rounds_for 折算好轮数再传。
+        if let Some(median) = median_ms(&phase.details.additional_properties) {
+            budget.samples = budget.rounds_for(Some(median));
+        }
         let args: Vec<&str> = bench.args.iter().map(String::as_str).collect();
         let invocation = Invocation {
             program: &bench.program,
@@ -393,6 +399,12 @@ impl Pipeline {
     }
 }
 
+/// 从 phase details 的 samples_ms 取中位数（没有或不是数组时返回 None）。
+fn median_ms(details: &std::collections::BTreeMap<String, Value>) -> Option<f64> {
+    let samples = details.get("samples_ms")?.as_array()?;
+    rvbench_worker_contract::console::median(samples.iter().filter_map(Value::as_f64).collect())
+}
+
 /// 把一条 details 键写进 provider 的 details 对象（provider 返回非对象时重建）。
 fn insert_detail(details: &mut Value, key: &str, value: Value) {
     match details.as_object_mut() {
@@ -430,5 +442,32 @@ fn project_derived(values: &[DerivedValue]) -> HwDerived {
         ipc: value("ipc"),
         l1d_miss_rate: value("l1d_miss_rate"),
         stall_ratio: value("stall_ratio"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn median_ms_reads_samples_from_phase_details() {
+        let mut details = std::collections::BTreeMap::new();
+        assert_eq!(median_ms(&details), None);
+        details.insert("samples_ms".into(), json!([1.0, 2.0, 3.0]));
+        assert_eq!(median_ms(&details), Some(2.0));
+        details.insert("samples_ms".into(), json!("not-an-array"));
+        assert_eq!(median_ms(&details), None);
+    }
+
+    #[test]
+    fn rounds_for_shrinks_the_sample_count_for_slow_kernels() {
+        let budget = CaptureBudget {
+            samples: 3,
+            repeat_above_ms: 5000.0,
+            ..CaptureBudget::default()
+        };
+        assert_eq!(budget.rounds_for(Some(1.0)), 3);
+        assert_eq!(budget.rounds_for(Some(9000.0)), 1);
+        assert_eq!(budget.rounds_for(None), 3);
     }
 }
