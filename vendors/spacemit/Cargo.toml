@@ -2,12 +2,30 @@
 name = "rvbench-worker-spacemit"
 version.workspace = true
 edition.workspace = true
-description = "SpacemiT (进迭) worker: Metal for K1/K3/K5, board profiles, ep provider"
+description = "SpacemiT (进迭) worker: Metal for K1/K3/K5, board profiles, llvm provider"
+build = "build.rs"
 
 [[bin]]
 name = "rvbench-worker-spacemit"
 path = "src/main.rs"
 
-# 红线 5：厂家只依赖 cli（由它 re-export engine 与两个 interface）+ 自己的 provider crate。
+[lib]
+name = "rvbench_worker_spacemit"
+path = "src/lib.rs"
+
+# PLAN v3 §3：BSP feature 是编译期裁剪，不是"选唯一芯片"。
+# chip-* / provider-* 全部 additive；默认集 = 三芯片 + 三 Provider + hw-perf。
+# 注意：数组必须写在一行内（tools/xtask 的 TOML 子集逐行解析，多行数组会解析失败）。
+[features]
+default = ["chip-k1", "chip-k3", "chip-k5", "provider-llvm", "provider-triton", "hw-perf"]
+chip-k1 = []
+chip-k3 = []
+chip-k5 = []
+provider-llvm = []
+provider-triton = []
+hw-perf = []
+
+# 红线 5：厂家只依赖 cli（由它 re-export engine 与两个 interface）。
+# build.rs 只用 std，因此不需要 [build-dependencies]。
 [dependencies]
 rvbench-worker-cli = { path = "../../crates/worker-cli" }

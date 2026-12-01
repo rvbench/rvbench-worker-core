@@ -1,0 +1,30 @@
+{
+  "listen": "0.0.0.0:18802",
+  "url": "http://127.0.0.1:18802",
+  "worker_id": "local-k3",
+  "board_id": "local-board-k3",
+  "data_dir": "/home/c4y/.local/share/rvbench/worker-k3",
+  "kinds": ["func", "correctness", "performance"],
+  "delivery": "pull",
+  "manager": null,
+  "poll_interval_secs": 10,
+  "capacity": 1,
+  "hw": {
+    "enabled": true,
+    "samples": 3,
+    "repeat_above_ms": 5000,
+    "budget_ms": 120000,
+    "timeout_secs": 300,
+    "clusters": null,
+    "events": null
+  },
+  "board": {
+    "chip": "spacemit-k3",
+    "environment": {}
+  },
+  "llvm": {
+    "cc": "gcc"
+  },
+  "triton": null,
+  "ruyi": null
+}
