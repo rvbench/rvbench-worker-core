@@ -4,7 +4,11 @@
   "worker_id": "local-k3",
   "board_id": "local-board-k3",
   "data_dir": "/home/c4y/.local/share/rvbench/worker-k3",
-  "kinds": ["func", "correctness", "performance"],
+  "kinds": [
+    "func",
+    "correctness",
+    "performance"
+  ],
   "delivery": "pull",
   "manager": null,
   "poll_interval_secs": 10,
@@ -20,7 +24,8 @@
   },
   "board": {
     "chip": "spacemit-k3",
-    "environment": {}
+    "environment": {},
+    "ai_thread": true
   },
   "llvm": {
     "cc": "gcc"

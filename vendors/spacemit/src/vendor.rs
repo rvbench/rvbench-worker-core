@@ -454,3 +454,43 @@ mod tests {
         assert!(error.to_string().contains("not dispatched"), "{error}");
     }
 }
+/// 厂家入口：worker_cli::main::<SpacemitVendor>() 注入的三项（PLAN v3 §5.4 / §7.7）。
+///
+/// 薄 main.rs 只写一行；装配逻辑（读配置、打开 Metal、构造 provider、起服务）全在
+/// rvbench-worker-cli，三个厂家共用同一套 CLI 行为（红线 17）。
+pub struct SpacemitVendor;
+
+impl rvbench_worker_cli::Vendor for SpacemitVendor {
+    type Config = crate::config::SpacemitConfig;
+
+    fn name() -> &'static str {
+        VENDOR
+    }
+
+    fn chips() -> &'static [ChipDescriptor] {
+        CHIPS
+    }
+
+    fn engine(config: &Self::Config) -> &rvbench_worker_cli::engine::EngineConfig {
+        &config.engine
+    }
+
+    fn board(config: &Self::Config) -> rvbench_worker_cli::BoardSelection<'_> {
+        rvbench_worker_cli::BoardSelection {
+            chip: config.board.chip_id().unwrap_or(""),
+            cpus: config.board.cpus.as_deref(),
+            ai_thread: config.board.ai_thread,
+            environment: &config.board.environment,
+        }
+    }
+
+    fn open(config: &Self::Config) -> Result<Box<dyn Metal>> {
+        open(&config.board)
+    }
+
+    fn providers(
+        config: &Self::Config,
+    ) -> Result<Vec<Box<dyn rvbench_worker_cli::runtime::RuntimeProvider>>> {
+        providers(config)
+    }
+}

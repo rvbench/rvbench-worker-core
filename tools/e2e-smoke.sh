@@ -28,7 +28,7 @@ die()  { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
 need() { command -v "$1" >/dev/null 2>&1 || die "缺少命令 $1"; }
 
 # 生成新格式配置（board.chip；manager:null 直连；独立 data_dir）。
-write_config() { # $1 = 输出路径, $2 = data_dir, $3 = listen, $4 = url, $5 = worker_id
+write_config() { # $1 = 输出路径, $2 = data_dir, $3 = listen, $4 = url, $5 = worker_id, $6 = ai_thread
     cat > "$1" <<EOF
 {
   "listen": "$3",
@@ -41,7 +41,7 @@ write_config() { # $1 = 输出路径, $2 = data_dir, $3 = listen, $4 = url, $5 =
   "manager": null,
   "board": {
     "chip": "spacemit-k3",
-    "ai_thread": true
+    "ai_thread": $6
   },
   "hw": {
     "enabled": true,
@@ -57,7 +57,7 @@ write_config() { # $1 = 输出路径, $2 = data_dir, $3 = listen, $4 = url, $5 =
 EOF
 }
 
-JOB_BODY='{"backend":"k3","runtime":"llvm","kind":"performance","op":"add","shape":[4096],"dtype":"float32","seed":42,"warmup":3,"repetitions":10,"timeout_secs":180}'
+JOB_BODY='{"backend":"k3","implementation":"native-c","kind":"performance","op":"add","shape":[4096],"dtype":"float32","seed":42,"warmup":3,"repetitions":10,"timeout_secs":180}'
 
 run_smoke() { # $1 = 输出目录, $2 = 二进制, $3 = config, $4 = 工作目录标记
     OUT=$1
@@ -99,12 +99,14 @@ ids=[r.get("id") for r in rs]
 print("backend =", c["backend"])
 print("board_id =", c["board_id"])
 print("runtimes =", ids)
-assert "llvm" in ids, f"llvm runtime missing: {ids}"
+assert any(i in ("llvm", "spacemit-ep") for i in ids), f"native-c runtime missing: {ids}"
 PY
 
     step "4. POST /jobs（native-c add performance）"
+    # contract 的提交体是 WorkerSubmission：{"request": <JobRequest>}
+    SUBMIT_BODY=$(python3 -c 'import json,sys;print(json.dumps({"request": json.loads(sys.argv[1])}))' "$JOB_BODY")
     curl -fsS -X POST "http://127.0.0.1:$PORT/jobs" \
-        -H 'content-type: application/json' -d "$JOB_BODY" -o "$OUT/job-submitted.json"
+        -H 'content-type: application/json' -d "$SUBMIT_BODY" -o "$OUT/job-submitted.json"
     JOB=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["job_id"])' "$OUT/job-submitted.json")
     say "job_id=$JOB"
     say "等待终态（最多 300s）..."
@@ -153,7 +155,7 @@ local)
     OUT=$REPO/target/e2e-smoke-local-$STAMP
     DATA=$OUT/worker-data
     mkdir -p "$DATA"
-    write_config "$OUT/config.json" "$DATA" "127.0.0.1:$PORT" "http://127.0.0.1:$PORT" "rvbench-worker-k3-1-e2e"
+    write_config "$OUT/config.json" "$DATA" "127.0.0.1:$PORT" "http://127.0.0.1:$PORT" "rvbench-worker-k3-1-e2e" false
     run_smoke "$OUT" "$REPO/target/debug/rvbench-worker-spacemit" "$OUT/config.json" local
     say ""
     say "PASS: local e2e（产物在 $OUT）"
@@ -175,7 +177,7 @@ board)
         mkdir -p $REMOTE/out $REMOTE/worker-data
     "
     step "1. 写新格式配置"
-    write_config /tmp/dsh-e2e-config-$STAMP.json "$REMOTE/worker-data" "0.0.0.0:$PORT" "http://rvbench-worker-k3-1-32g:$PORT" "rvbench-worker-k3-1-e2e"
+    write_config /tmp/dsh-e2e-config-$STAMP.json "$REMOTE/worker-data" "0.0.0.0:$PORT" "http://rvbench-worker-k3-1-32g:$PORT" "rvbench-worker-k3-1-e2e" true
     scp -q /tmp/dsh-e2e-config-$STAMP.json "$BOARD_HOST:$REMOTE/config.json"
     step "2. 在板上跑 smoke"
     ssh -o BatchMode=yes "$BOARD_HOST" "set -e

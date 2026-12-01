@@ -139,14 +139,16 @@ impl SpacemitMetal {
     ) -> Self {
         let affinity = {
             let declared = profile.execution.affinity.as_ref();
-            let ai_thread = declared.is_some_and(|affinity| affinity.ai_thread);
-            let cluster_cpus = declared
-                .and_then(|affinity| affinity.cluster.as_deref())
-                .and_then(|id| profile.topology.cluster(id))
-                .map(Cluster::affinity);
+            // ai_thread 的三态语义：未配置跟随 profile 声明；显式 false 强制关闭
+            // （host 单测/CI 没有 /proc/set_ai_thread，必须能关掉）。
+            let ai_thread = config
+                .ai_thread
+                .unwrap_or_else(|| declared.is_some_and(|affinity| affinity.ai_thread));
+            // 默认绑定只看配置 cpus：profile 的簇是**采集**用的显式绑定，
+            // 不是默认执行绑定（旧 hardware.rs 的 `self.cpus` 语义）。
             SpacemitAffinity {
                 ai_thread,
-                cpus: config.cpus.clone().or(cluster_cpus),
+                cpus: config.cpus.clone(),
             }
         };
         Self {
@@ -881,6 +883,28 @@ mod tests {
             chips::k3::CAPTURE,
             &SpacemitBoardConfig::new("spacemit-k3"),
         )
+    }
+
+    #[cfg(feature = "chip-k3")]
+    #[test]
+    fn board_config_can_disable_the_ai_thread_wrapper() {
+        // 三态语义：未配置跟随 profile（K3 声明 ai_thread），显式 false 强制关闭。
+        let descriptor = crate::vendor::descriptor("spacemit-k3").expect("chip-k3 compiled");
+        let profile = chips::k3::profile(descriptor);
+        let mut config = SpacemitBoardConfig::new("spacemit-k3");
+        config.ai_thread = Some(false);
+        let metal = SpacemitMetal::new(descriptor, profile, chips::k3::CAPTURE, &config);
+        let args: &[&str] = &["hi"];
+        let command = metal.command_for(
+            &invocation("echo", args, Path::new(".")),
+            &AffinityRequest::default(),
+        );
+        assert_eq!(command.get_program().to_str(), Some("echo"));
+        let argv: Vec<String> = command
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(argv, vec!["hi".to_string()]);
     }
 
     #[cfg(feature = "chip-k3")]

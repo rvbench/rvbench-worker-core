@@ -31,9 +31,13 @@ pub struct SpacemitBoardConfig {
     /// 绑核 CPU 串（如 `0-3`）。K1 Legacy 用；K3 的簇是 profile 常量。
     #[serde(default)]
     pub cpus: Option<String>,
-    /// 板级默认 AI-thread 注册。K1 Legacy 用；K3 由 profile 常量声明。
+    /// 板级 AI-thread 注册开关。
+    ///
+    /// - `None`（未写）= 跟随芯片 profile 的声明（K3 声明 ai_thread，K1 不声明）；
+    /// - `Some(false)` = 强制关闭（host 单测/CI 没有 /proc/set_ai_thread，必须能关）；
+    /// - `Some(true)` = 强制开启。
     #[serde(default)]
-    pub ai_thread: bool,
+    pub ai_thread: Option<bool>,
     /// 板级环境变量（旧 `Hardware::environment`）：所有子进程都合并，runtime 自己的 env
     /// 覆盖同名键。
     #[serde(default)]
@@ -169,7 +173,7 @@ mod tests {
         )
         .expect("board");
         assert_eq!(config.cpus.as_deref(), Some("0-3"));
-        assert!(config.ai_thread);
+        assert_eq!(config.ai_thread, Some(true));
         assert_eq!(
             config.environment.get("PATH").map(String::as_str),
             Some("/usr/bin")

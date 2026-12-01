@@ -5,10 +5,9 @@
 //! - [`config`]：`SpacemitConfig`（engine flatten + board + provider 块）；
 //! - [`metal`]：通用 `Metal` / `CommandHost` / `Affinity` 实现（跑命令、跑 perf）；
 //! - [`providers`]：厂家 provider。本轮实现 `llvm`（旧 `spacemit-ep`）；
-//! - [`vendor`]：`CHIPS` + `open()` + `providers()` + 三种显式失败（唯一装配入口）。
+//! - [`vendor`]：`CHIPS` + `open()` + `providers()` + 三种显式失败 + `SpacemitVendor` 入口。
 //!
-//! `main.rs` 本轮仍是 `skeleton_main`：`worker_cli::main::<Vendor>()` 的薄入口在 W30 收薄，
-//! 库目标先作为公开 API 存在，单测与装配都用它。
+//! `main.rs` 是 PLAN §7.7 的薄入口：`worker_cli::main::<SpacemitVendor>()`。
 
 pub mod chips;
 pub mod config;
@@ -18,4 +17,4 @@ pub mod vendor;
 
 #[cfg(feature = "provider-llvm")]
 pub use providers::llvm::{HARNESS_OPS, Llvm, NATIVE_BINARY};
-pub use vendor::{CHIPS, open, providers};
+pub use vendor::{CHIPS, SpacemitVendor, open, providers};

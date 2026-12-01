@@ -7,11 +7,13 @@ description = "Single CLI entry point for every vendor worker; re-exports engine
 # 红线 17：全仓只有本 crate 依赖 clap。
 # 红线 5：厂家只依赖本 crate，所以这里 re-export engine / 两个 interface / anyhow / serde，
 # 厂家不需要（也不允许）在它自己的 Cargo.toml 里再写这些 path 依赖或工具 crate。
+# tokio 的 runtime 在本 crate 内建：厂家 main 保持同步一行（§7.7 的 async main 形状等价物）。
 [dependencies]
 anyhow = "1"
 clap = { version = "4", features = ["derive", "env"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread"] }
 rvbench-metal-interface = { path = "../metal-interface" }
 rvbench-runtime-interface = { path = "../runtime-interface" }
 rvbench-worker-contract = { path = "../worker-contract" }
