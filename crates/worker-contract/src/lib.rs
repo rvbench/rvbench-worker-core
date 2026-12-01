@@ -235,10 +235,18 @@ pub fn validate_request(request: &JobRequest) -> Result<()> {
     Ok(())
 }
 
+/// 历史 backend 值。PLAN v3 §9.1 方案 B：k1/k3 保留为历史值，序列化逐字节不变；
+/// 新芯片用 <vendor>-<chip>（如 zhihe-a210 / sophgo-sg2044），加芯片零 wire 改动。
+pub const HISTORICAL_K1: &str = "k1";
+pub const HISTORICAL_K3: &str = "k3";
+
 pub fn default_implementation(backend: &BackendId) -> KernelImplementation {
-    match backend {
-        BackendId::K1 => KernelImplementation::NativeC,
-        BackendId::K3 => KernelImplementation::Triton,
+    // PLAN v3 §9.1 方案 B：BackendId 是受约束的开放字符串（k1/k3 为历史值，
+    // 新芯片用 <vendor>-<chip>）。历史映射只有 k1/k3 两条；新芯片没有 implementation
+    // 轴（C4 会删掉整条轴），按 NativeC 兜底，不做静默的“看起来像”猜测。
+    match backend.as_str() {
+        "k3" => KernelImplementation::Triton,
+        _ => KernelImplementation::NativeC,
     }
 }
 pub fn implementation(request: &JobRequest) -> KernelImplementation {
@@ -535,7 +543,7 @@ mod tests {
     }
     #[test]
     fn capabilities_match_runtime_op_and_dtype_without_inference() {
-        for hardware in [BackendId::K1, BackendId::K3] {
+        for hardware in [HISTORICAL_K1.to_string(), HISTORICAL_K3.to_string()] {
             let mut request: JobRequest =
                 serde_json::from_str(include_str!("../examples/job.json")).unwrap();
             request.backend = hardware.clone();
@@ -722,7 +730,7 @@ mod runtime_admission {
             RejectReason::DtypeUnsupported
         );
         let mut wrong_board = request(Some("spacemit-ep"), None);
-        wrong_board.backend = BackendId::K1;
+        wrong_board.backend = HISTORICAL_K1.to_string();
         assert_eq!(
             admit(&worker, &wrong_board).unwrap_err(),
             RejectReason::BackendMismatch

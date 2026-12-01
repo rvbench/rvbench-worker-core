@@ -121,6 +121,21 @@ B 的 schema 草案（示意，不是最终文件）：
 - 不顺手改 `ChipId` 与 runtime id（后者属于 Track C，见 PLAN §9.2）。
 - 不改变 `KernelImplementation` 的 deprecated 映射；它与本 ADR 正交。
 
+## wire 侧落地记录（2026-12-01，W70 后半）
+
+| 步 | 内容 | 状态 |
+| --- | --- | --- |
+| 1 | `openapi.json` 的 `BackendId` 从 `enum [k3,k1]` 改为 `type:string + minLength/maxLength/pattern + examples`；wire 版本 1.2.0 → 1.3.0 | ✅ |
+| 2 | `generated/types.rs` 用 openapi-to-rust 0.15.0 重新生成：`pub type BackendId = String;`（`as_str` / `Display` / `AsRef<str>` 由 String 原生提供） | ✅ |
+| 3 | contract 的 `default_implementation` 改为按字符串匹配：`k3 → Triton`，其余 → `NativeC`（新芯片没有历史 implementation 轴；C4 会删掉整条轴） | ✅ |
+| 4 | CLI：`worker-cli` 没有 `--backend` 参数（job 由 manager 提交），无需改动；示例 JSON 仍是 `k1`/`k3` 字符串 | ✅ |
+| 5 | 兼容：旧 manager 对未知字符串返回 `BACKEND_MISMATCH`（显式失败）；上线顺序仍是先升 manager 再放新芯片。manager 仓依赖 git rev 的 `rvbench-protocol`，**rev bump 由用户执行**（本环境无 push 凭据） | ⏳ 待用户 bump rev |
+| 6 | 测试：`crates/worker-contract/tests/backend_id_axis.rs` 5 个用例（k1/k3 逐字节 round-trip、历史 implementation 映射不变、zhihe-a210/sophgo-sg2044/spacemit-k5 通过新 schema、8 个非法值被 pattern 拒绝、registration 接受开放 backend） | ✅ |
+
+**红线 7（wire 对 K3 不变）**：本变更属该红线明文允许的 "Track B/C 除外" 范围；`k1`/`k3` 两个历史值的序列化逐字节不变（有测试锁定），K3 的 `backend = "k3"` / `environment` 摘要不受影响。豁免记录需写进发布说明（由用户发布时记录）。
+
+**未做**：manager 仓的 `rvbench-protocol` rev 升级（跨仓、需 push/pull 由用户代执行）；managers 侧数据驱动代码已就绪（W70 前半，manager 仓 commit `5dd3974`）。
+
 ## 何时回到本 ADR
 
 | 触发条件 | 动作 |

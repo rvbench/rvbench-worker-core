@@ -14,8 +14,8 @@ use rvbench_metal_interface::{
 };
 use rvbench_runtime_interface::{Bench, Prepared, Probe, RuntimeProvider, phase};
 use rvbench_worker_contract::{
-    BackendId, EXAMPLE_JOB, JobKind, JobRequest, KernelImplementation, PhaseStatus,
-    RuntimeDeclDtypesItem, SourceKind, digest,
+    EXAMPLE_JOB, JobKind, JobRequest, KernelImplementation, PhaseStatus, RuntimeDeclDtypesItem,
+    SourceKind, digest,
 };
 use rvbench_worker_engine::{EngineConfig, HwConfig, WorkerBuilder};
 use serde_json::json;
@@ -202,7 +202,7 @@ fn builder_accepts_non_vendor_metal_and_builds_catalogue() {
     assert_eq!(environment["components"]["compiler"], true);
     assert_eq!(environment["implementations"]["triton"]["ops"][0], "add");
     assert_eq!(environment["architecture"], std::env::consts::ARCH);
-    assert_eq!(*worker.pipeline.backend(), BackendId::K3);
+    assert_eq!(worker.pipeline.backend().as_str(), "k3");
 
     let contexts = worker.pipeline.contexts();
     assert_eq!(contexts.len(), 2);
@@ -445,7 +445,7 @@ fn pipeline_rejects_requests_for_another_backend() {
     let data = Scratch::new("backend");
     let worker = build_worker(&data);
     let mut request = sample_request("fake-runtime");
-    request.backend = BackendId::K1;
+    request.backend = "k1".to_string();
     let error = worker
         .pipeline
         .prepare(&request, &data.path().join("job"))

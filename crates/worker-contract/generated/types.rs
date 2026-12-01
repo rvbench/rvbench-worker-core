@@ -2219,32 +2219,8 @@ impl AsRef<str> for JobKind {
         self.as_str()
     }
 }
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, Default)]
-pub enum BackendId {
-    #[default]
-    #[serde(rename = "k3")]
-    K3,
-    #[serde(rename = "k1")]
-    K1,
-}
-impl BackendId {
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            Self::K3 => "k3",
-            Self::K1 => "k1",
-        }
-    }
-}
-impl ::std::fmt::Display for BackendId {
-    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
-impl AsRef<str> for BackendId {
-    fn as_ref(&self) -> &str {
-        self.as_str()
-    }
-}
+///worker backend identity. 1.3.0 opens this enum into a constrained string (PLAN v3 §9.1 option B): k1/k3 remain the historical values, new chips use <vendor>-<chip> (e.g. zhihe-a210, sophgo-sg2044).
+pub type BackendId = String;
 #[derive(Debug, Clone, Deserialize, Serialize, Default)]
 pub struct ApproveClaimRequest {
     #[serde(skip_serializing_if = "Option::is_none")]

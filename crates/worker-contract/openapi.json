@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "rvbench shared control protocol",
-    "version": "1.2.0",
+    "version": "1.3.0",
     "description": "Contract-first wire authority. Legacy endpoints are anonymous by default; user identity and authorization land via /auth/* (cookie rvb_session or Bearer rvb_…) with paths defined in rvbench-official-manager/contracts/openapi.yaml. Auth error bodies use AuthError; legacy errors stay {error: string}. 1.2.0 adds PhaseResult.hardware (HardwareMetrics/HwCounter/HwDerived/HwTopology/HwScope) and LeaderboardQuery.metric; every field is additive and older workers keep sending PhaseResult without it. 1.1.0 adds the runtime axis: JobRequest.runtime/source_kind/entry/suite/case, WorkerRegistration.contexts/runtimes/slots, RuntimeDecl/ExecutionContext/SlotDecl/RejectReason. implementation is deprecated and maps to spacemit-ep (native-c) or spacemit-triton (triton)."
   },
   "security": [],
@@ -26,9 +26,15 @@
       },
       "BackendId": {
         "type": "string",
-        "enum": [
+        "minLength": 1,
+        "maxLength": 64,
+        "pattern": "^[a-z0-9][a-z0-9-]*$",
+        "description": "worker backend identity. 1.3.0 opens this enum into a constrained string (PLAN v3 §9.1 option B): k1/k3 remain the historical values, new chips use <vendor>-<chip> (e.g. zhihe-a210, sophgo-sg2044).",
+        "examples": [
           "k3",
-          "k1"
+          "k1",
+          "zhihe-a210",
+          "sophgo-sg2044"
         ]
       },
       "KernelImplementation": {
