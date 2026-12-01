@@ -240,32 +240,21 @@ pub fn validate_request(request: &JobRequest) -> Result<()> {
 pub const HISTORICAL_K1: &str = "k1";
 pub const HISTORICAL_K3: &str = "k3";
 
-pub fn default_implementation(backend: &BackendId) -> KernelImplementation {
-    // PLAN v3 §9.1 方案 B：BackendId 是受约束的开放字符串（k1/k3 为历史值，
-    // 新芯片用 <vendor>-<chip>）。历史映射只有 k1/k3 两条；新芯片没有 implementation
-    // 轴（C4 会删掉整条轴），按 NativeC 兜底，不做静默的“看起来像”猜测。
-    match backend.as_str() {
-        "k3" => KernelImplementation::Triton,
-        _ => KernelImplementation::NativeC,
-    }
-}
-pub fn implementation(request: &JobRequest) -> KernelImplementation {
-    request
-        .implementation
-        .clone()
-        .unwrap_or_else(|| default_implementation(&request.backend))
-}
-/// Runtime ids are stable strings; the legacy enum maps onto them one way only.
-pub const RUNTIME_EP: &str = "spacemit-ep";
-pub const RUNTIME_TRITON: &str = "spacemit-triton";
-pub fn runtime_of_implementation(implementation: &KernelImplementation) -> &'static str {
-    match implementation {
-        KernelImplementation::NativeC => RUNTIME_EP,
-        KernelImplementation::Triton => RUNTIME_TRITON,
-    }
-}
+/// Runtime ids。D4：一次切换（`spacemit-ep`→`llvm`、`spacemit-triton`→`triton`），
+/// 不保留别名、不双读、不迁移历史（PLAN v3 §9.2 Track C）。
+pub const RUNTIME_LLVM: &str = "llvm";
+pub const RUNTIME_TRITON: &str = "triton";
+
+/// backend 的默认 runtime id。
+///
+/// C4 删除 `KernelImplementation` 轴后，这是唯一保留的历史映射：k3 的默认栈是 triton
+/// （旧 `default_implementation(K3) == Triton`），其余 backend（k1 与所有新芯片）默认 llvm。
+/// 部署可以按 provider 的 `default` 标记覆盖（见 engine/pipeline 的 catalogue）。
 pub fn default_runtime(backend: &BackendId) -> &'static str {
-    runtime_of_implementation(&default_implementation(backend))
+    match backend.as_str() {
+        "k3" => RUNTIME_TRITON,
+        _ => RUNTIME_LLVM,
+    }
 }
 /// Split `id@major.minor[.patch]` into its halves. The version half is a pin,
 /// not part of the runtime identity.
@@ -283,27 +272,20 @@ pub fn version_matches(declared: &str, wanted: Option<&str>) -> bool {
     }
 }
 /// The runtime a request asks for, before any worker is consulted.
+///
+/// C4 之后没有 `implementation` 兼容层：缺省值直接由 backend 的默认 runtime id 决定。
 pub fn runtime_ref(request: &JobRequest) -> String {
     request
         .runtime
         .clone()
-        .unwrap_or_else(|| runtime_of_implementation(&implementation(request)).to_string())
+        .unwrap_or_else(|| default_runtime(&request.backend).to_string())
 }
-/// A source kind is optional on the wire; it falls back to the legacy
-/// implementation and finally to the runtime's first declared kind.
+/// A source kind is optional on the wire; it falls back to the runtime's first
+/// declared kind. C4 removed the implementation fallback (the axis is gone).
 pub fn source_kind_of(request: &JobRequest, runtime: Option<&RuntimeDecl>) -> Option<SourceKind> {
     request
         .source_kind
         .clone()
-        .or_else(|| {
-            request
-                .implementation
-                .as_ref()
-                .map(|implementation| match implementation {
-                    KernelImplementation::NativeC => SourceKind::C,
-                    KernelImplementation::Triton => SourceKind::Python,
-                })
-        })
         .or_else(|| runtime.and_then(|r| r.source_kinds.first().cloned()))
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -367,8 +349,10 @@ pub fn admit(worker: &WorkerRegistration, request: &JobRequest) -> Result<Placem
         context,
     })
 }
-/// Shared by direct admission and the manager's push/pull scheduler. Older workers
-/// only support their original implicit runtime; never infer cross-runtime support.
+/// Shared by direct admission and the manager's push/pull scheduler.
+///
+/// 声明了 `runtimes[]` 的 worker 走 [`admit`]；没有声明的旧 worker 只支持它那条隐式
+/// 默认 runtime（不跨 runtime 推断）。
 pub fn worker_supports_request(worker: &WorkerRegistration, request: &JobRequest) -> bool {
     if worker
         .runtimes
@@ -379,39 +363,25 @@ pub fn worker_supports_request(worker: &WorkerRegistration, request: &JobRequest
     }
     legacy_worker_supports_request(worker, request)
 }
+
+/// 没有任何 `runtimes[]` 声明的旧 worker：只有一条隐式默认 runtime，能力从 environment
+/// 顶层的 `ops` / `dtypes` 读。C4 删除了 `environment.implementations` 这条兼容轴，
+/// 所以这里不再按 implementation 分支。
 fn legacy_worker_supports_request(worker: &WorkerRegistration, request: &JobRequest) -> bool {
     if worker.backend != request.backend || !worker.kinds.contains(&request.kind) {
         return false;
     }
     // A legacy worker serves exactly one implicit runtime; an explicit request for
     // another id must not fall through to it.
-    if runtime_ref(request) != runtime_of_implementation(&implementation(request)) {
+    if runtime_ref(request) != default_runtime(&worker.backend) {
         return false;
     }
     let env = &worker.environment.additional_properties;
-    let selected = implementation(request);
-    let (ops, dtypes) = if let Some(modes) = env.get("implementations") {
-        let Some(capability) = modes.get(selected.as_str()) else {
-            return false;
-        };
-        if capability["ready"] != true {
-            return false;
-        }
-        (capability.get("ops"), capability.get("dtypes"))
-    } else {
-        // Older HTTP contracts reject the new field, even when it names their
-        // implicit runtime. Keep its request/digest intact and wait for an upgrade.
-        if request.implementation.is_some() {
-            return false;
-        }
-        if selected != default_implementation(&worker.backend) {
-            return false;
-        }
-        (env.get("ops"), env.get("dtypes"))
-    };
-    ops.and_then(Value::as_array)
+    env.get("ops")
+        .and_then(Value::as_array)
         .is_some_and(|ops| ops.contains(&json!(request.op)))
-        && dtypes
+        && env
+            .get("dtypes")
             .and_then(Value::as_array)
             .is_some_and(|ds| ds.contains(&json!(request.dtype)))
 }
@@ -536,13 +506,24 @@ mod tests {
             assert_eq!(serde_json::to_value(request).unwrap(), value);
         }
         let mut value: Value = serde_json::from_str(include_str!("../examples/job.json")).unwrap();
-        for invalid in [json!("cuda"), json!(null), json!(123)] {
-            value["implementation"] = invalid;
+        // runtime 可省略：省缺时由 backend 的默认 runtime id 决定。
+        validate("JobRequest", &value).unwrap();
+        // C4 删除的 implementation 字段现在是未知属性，必须被 schema 拒绝。
+        value["implementation"] = json!("native-c");
+        assert!(
+            validate("JobRequest", &value).is_err(),
+            "implementation must be rejected after C4"
+        );
+        value.as_object_mut().unwrap().remove("implementation");
+        for invalid in [json!("LLVM"), json!(" llvm"), json!(""), json!(null)] {
+            value["runtime"] = invalid;
             assert!(validate("JobRequest", &value).is_err());
         }
     }
     #[test]
     fn capabilities_match_runtime_op_and_dtype_without_inference() {
+        // C4：能力只来自 runtimes[] 声明（不再有 implementation 轴），
+        // 且不跨 runtime 推断——请求没声明的 runtime 一律拒绝。
         for hardware in [HISTORICAL_K1.to_string(), HISTORICAL_K3.to_string()] {
             let mut request: JobRequest =
                 serde_json::from_str(include_str!("../examples/job.json")).unwrap();
@@ -551,42 +532,37 @@ mod tests {
                 serde_json::from_str(include_str!("../examples/worker.json")).unwrap();
             worker.backend = hardware.clone();
             worker.kinds = vec![request.kind.clone()];
-            worker.environment =
-                serde_json::from_value(json!({"ops":["add"],"dtypes":["float32"]})).unwrap();
-            assert_eq!(implementation(&request), default_implementation(&hardware));
+            let runtime_id = default_runtime(&hardware).to_string();
+            request.runtime = Some(format!("{runtime_id}@0.2"));
+            worker.runtimes = Some(vec![
+                serde_json::from_value(json!({
+                    "id": runtime_id,
+                    "version": "0.2.0",
+                    "source_kinds": ["c"],
+                    "entry": {"symbol": "candidate", "abi": "c"},
+                    "ops": ["add"],
+                    "dtypes": ["float32"],
+                    "ready": true,
+                    "default": true
+                }))
+                .unwrap(),
+            ]);
+            worker.slots = None;
             assert!(worker_supports_request(&worker, &request));
-            // Old workers cannot decode the new optional request field.
-            request.implementation = Some(default_implementation(&hardware));
-            assert!(!worker_supports_request(&worker, &request));
-            worker.environment = serde_json::from_value(
-                json!({"ops":["add"],"dtypes":["float32"],"implementations":{
-                    "native-c":{"ready":true,"ops":["add","abs"],"dtypes":["float32"]},
-                    "triton":{"ready":false,"ops":["add","sum"],"dtypes":["float32","float16"]}
-                }}),
-            )
-            .unwrap();
-            request.implementation = Some(KernelImplementation::NativeC);
-            assert!(worker_supports_request(&worker, &request));
+            // dtype 不在声明里 → 拒绝
             request.dtype = JobRequestDtype::Float16;
             assert!(!worker_supports_request(&worker, &request));
-            request.implementation = Some(KernelImplementation::Triton);
-            assert!(!worker_supports_request(&worker, &request));
-            worker
-                .environment
-                .additional_properties
-                .get_mut("implementations")
-                .unwrap()["triton"]["ready"] = json!(true);
-            assert!(worker_supports_request(&worker, &request));
+            // op 不在声明里 → 拒绝
+            request.dtype = JobRequestDtype::Float32;
             request.op = "abs".into();
             assert!(!worker_supports_request(&worker, &request));
-            worker
-                .environment
-                .additional_properties
-                .get_mut("implementations")
-                .unwrap()
-                .as_object_mut()
-                .unwrap()
-                .remove("triton");
+            // 未 ready → 拒绝
+            request.op = "add".into();
+            worker.runtimes.as_mut().unwrap()[0].ready = false;
+            assert!(!worker_supports_request(&worker, &request));
+            // 未声明的 runtime id → 拒绝（不跨 runtime 推断）
+            worker.runtimes.as_mut().unwrap()[0].ready = true;
+            request.runtime = Some("other-runtime".into());
             assert!(!worker_supports_request(&worker, &request));
         }
     }
@@ -677,14 +653,21 @@ mod runtime_admission {
 
     #[test]
     fn legacy_implementation_maps_to_runtime_id() {
-        assert_eq!(runtime_ref(&request(None, None)), RUNTIME_TRITON);
-        let mut native = request(None, None);
-        native.implementation = Some(KernelImplementation::NativeC);
-        assert_eq!(runtime_ref(&native), RUNTIME_EP);
+        // C4 删除了 implementation 轴；本测试保留名字（Phase 0 基线测试名），
+        // 覆盖"请求 → 默认 runtime id"这一层，也就是旧实现的落点。
         assert_eq!(
-            split_runtime_ref("spacemit-triton@0.3"),
-            ("spacemit-triton", Some("0.3"))
+            default_runtime(&BackendId::from(HISTORICAL_K1)),
+            RUNTIME_LLVM
         );
+        assert_eq!(
+            default_runtime(&BackendId::from(HISTORICAL_K3)),
+            RUNTIME_TRITON
+        );
+        // worker() 的 backend 是 k3 → 省缺 runtime 时用 triton。
+        assert_eq!(runtime_ref(&request(None, None)), RUNTIME_TRITON);
+        let explicit = request(Some("llvm"), None);
+        assert_eq!(runtime_ref(&explicit), RUNTIME_LLVM);
+        assert_eq!(split_runtime_ref("triton@0.3"), ("triton", Some("0.3")));
         assert!(version_matches("0.3.1", Some("0.3")));
         assert!(version_matches("0.3.1", Some("0.3.1")));
         assert!(!version_matches("0.3.1", Some("0.4")));
@@ -694,42 +677,39 @@ mod runtime_admission {
     fn admission_resolves_runtime_and_slot() {
         let worker = worker(
             json!([
-                decl("spacemit-ep", "0.2.0", json!(["c"])),
-                decl("spacemit-triton", "0.3.1", json!(["python", "triton"]))
+                decl("llvm", "0.2.0", json!(["c"])),
+                decl("triton", "0.3.1", json!(["python", "triton"]))
             ]),
-            json!([{"context": "x100", "runtime": "spacemit-ep", "capacity": 1}, {"context": "a100", "runtime": "spacemit-triton", "capacity": 1}]),
+            json!([{"context": "x100", "runtime": "llvm", "capacity": 1}, {"context": "a100", "runtime": "triton", "capacity": 1}]),
         );
-        let placement = admit(&worker, &request(Some("spacemit-triton@0.3"), None)).unwrap();
-        assert_eq!(placement.runtime, "spacemit-triton");
+        let placement = admit(&worker, &request(Some("triton@0.3"), None)).unwrap();
+        assert_eq!(placement.runtime, "triton");
         assert_eq!(placement.version, "0.3.1");
         assert_eq!(placement.context.as_deref(), Some("a100"));
     }
 
     #[test]
     fn admission_rejections_are_specific() {
-        let worker = worker(
-            json!([decl("spacemit-ep", "0.2.0", json!(["c"]))]),
-            json!([]),
-        );
+        let worker = worker(json!([decl("llvm", "0.2.0", json!(["c"]))]), json!([]));
         assert_eq!(
-            admit(&worker, &request(Some("spacemit-triton"), None)).unwrap_err(),
+            admit(&worker, &request(Some("triton"), None)).unwrap_err(),
             RejectReason::RuntimeNotInstalled
         );
         assert_eq!(
-            admit(&worker, &request(Some("spacemit-ep@9.9"), None)).unwrap_err(),
+            admit(&worker, &request(Some("llvm@9.9"), None)).unwrap_err(),
             RejectReason::VersionPinnedMissing
         );
         assert_eq!(
-            admit(&worker, &request(Some("spacemit-ep"), Some("python"))).unwrap_err(),
+            admit(&worker, &request(Some("llvm"), Some("python"))).unwrap_err(),
             RejectReason::SourceKindUnsupported
         );
-        let mut unsupported = request(Some("spacemit-ep"), None);
+        let mut unsupported = request(Some("llvm"), None);
         unsupported.dtype = JobRequestDtype::Float16;
         assert_eq!(
             admit(&worker, &unsupported).unwrap_err(),
             RejectReason::DtypeUnsupported
         );
-        let mut wrong_board = request(Some("spacemit-ep"), None);
+        let mut wrong_board = request(Some("llvm"), None);
         wrong_board.backend = HISTORICAL_K1.to_string();
         assert_eq!(
             admit(&worker, &wrong_board).unwrap_err(),
@@ -745,10 +725,10 @@ mod runtime_admission {
         legacy.as_object_mut().unwrap().remove("slots");
         legacy["environment"] = json!({"ops": ["add"], "dtypes": ["float32"]});
         let legacy: WorkerRegistration = serde_json::from_value(legacy).unwrap();
+        // backend 是 k3 → 默认 runtime 是 triton；旧 worker 只有这一条隐式 runtime。
         let mut request = request(None, None);
-        request.implementation = None;
         assert!(worker_supports_request(&legacy, &request));
-        request.runtime = Some("spacemit-ep".into());
+        request.runtime = Some(RUNTIME_LLVM.into());
         assert!(!worker_supports_request(&legacy, &request));
     }
 }

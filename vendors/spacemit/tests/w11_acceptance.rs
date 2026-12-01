@@ -164,7 +164,7 @@ fn config_example_json_parses_into_a_spacemit_config_and_yields_the_k3_profile()
     // 例子里的 llvm 块能构建出 provider（wire id 仍是旧 constant，Q9）。
     let providers = vendor::providers(&config).expect("example must build its providers");
     assert_eq!(providers.len(), 1);
-    assert_eq!(providers[0].id(), "spacemit-ep");
+    assert_eq!(providers[0].id(), "llvm");
 
     let metal = vendor::open(&config.board).expect("example board opens K3");
     metal

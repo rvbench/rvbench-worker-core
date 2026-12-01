@@ -4,7 +4,7 @@
 //! - [`chips`]：每芯片一份数据（`BoardProfile` + 采集计划），板级差异只在这里；
 //! - [`config`]：`SpacemitConfig`（engine flatten + board + provider 块）；
 //! - [`metal`]：通用 `Metal` / `CommandHost` / `Affinity` 实现（跑命令、跑 perf）；
-//! - [`providers`]：厂家 provider。本轮实现 `llvm`（旧 `spacemit-ep`）；
+//! - [`providers`]：厂家 provider。本轮实现 `llvm`（旧 `spacemit-ep` 已按 D4 改名）；
 //! - [`vendor`]：`CHIPS` + `open()` + `providers()` + 三种显式失败 + `SpacemitVendor` 入口。
 //!
 //! `main.rs` 是 PLAN §7.7 的薄入口：`worker_cli::main::<SpacemitVendor>()`。

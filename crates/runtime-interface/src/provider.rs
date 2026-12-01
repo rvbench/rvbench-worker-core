@@ -9,9 +9,7 @@
 
 use anyhow::Result;
 use rvbench_metal_interface::{CommandHost, Deadline, Requirement};
-use rvbench_worker_contract::{
-    JobRequest, KernelImplementation, PhaseResult, RuntimeDecl, RuntimeDeclEntry, SourceKind,
-};
+use rvbench_worker_contract::{JobRequest, PhaseResult, RuntimeDecl, RuntimeDeclEntry, SourceKind};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
@@ -62,14 +60,15 @@ pub trait RuntimeProvider: Send + Sync {
 
     fn version(&self) -> &str;
 
-    /// Legacy implementation this provider supersedes, if any. Runtime ids that
-    /// arrived after `implementation` was deprecated return `None` and are
-    /// advertised through `runtimes[]` only.
-    fn implementation(&self) -> Option<KernelImplementation>;
-
     /// `&[..]` for the same reason as `id`: a stack whose dialect is switched by
     /// configuration cannot return a `'static` slice.
     fn source_kinds(&self) -> &[SourceKind];
+
+    /// 入口 ABI（`c` / `python` / …），写进 `RuntimeDecl.entry.abi`。
+    ///
+    /// C4 删除了 `KernelImplementation` 轴之后，provider 必须自己声明，不再由
+    /// "legacy implementation" 推断。
+    fn entry_abi(&self) -> &'static str;
 
     /// Machine requirements this stack imposes (PLAN v3 §5.2).
     ///
@@ -121,13 +120,6 @@ pub trait RuntimeProvider: Send + Sync {
             timing_profile: None,
             toolchain: None,
             version: self.version().into(),
-        }
-    }
-
-    fn entry_abi(&self) -> &'static str {
-        match self.implementation() {
-            Some(KernelImplementation::NativeC) => "c",
-            _ => "python",
         }
     }
 }

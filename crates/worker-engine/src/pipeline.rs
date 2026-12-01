@@ -23,7 +23,7 @@ use rvbench_worker_contract::{
     BackendId, EXAMPLE_JOB, ExecutionContext, HardwareMetrics, HwClusterMetrics, HwCounter,
     HwDerived, HwScope, HwScopeMode, HwTopology, HwTopologyClustersItem,
     HwTopologyClustersItemKind, JobKind, JobRequest, PhaseResult, PhaseStatus, RuntimeDecl,
-    default_implementation, id, validate_request,
+    default_runtime, id, validate_request,
 };
 use serde_json::{Value, json};
 
@@ -108,7 +108,6 @@ impl Pipeline {
         let properties = BoardProperties::from_profile(profile);
         let mut runtimes: Vec<RuntimeDecl> = Vec::new();
         let mut details_by_runtime: BTreeMap<String, Value> = BTreeMap::new();
-        let mut implementations = serde_json::Map::new();
         for provider in self.registry.all() {
             // Never reuse a candidate or JIT cache left by a previous probe.
             let probe_dir = dir.join(provider.id()).join(id());
@@ -126,9 +125,6 @@ impl Pipeline {
                     json!({"ready": false, "error": format!("{error:#}")}),
                 ),
             };
-            if let Some(implementation) = provider.implementation() {
-                implementations.insert(implementation.as_str().to_string(), details.clone());
-            }
             details_by_runtime.insert(provider.id().to_string(), details);
             runtimes.push(runtime);
         }
@@ -140,12 +136,21 @@ impl Pipeline {
             json!(details_by_runtime)
         );
 
-        let default = default_implementation(&self.backend);
+        // C4 之后默认 runtime 只由 backend 的默认 runtime id 决定（contract::default_runtime）；
+        // 该默认栈没被部署时，退化为"第一个已注入的 provider"，仍然只影响 default 标记，
+        // 不改变能力或准入（不跨 runtime 推断）。
+        let default = default_runtime(&self.backend);
         let default_id = self
             .registry
             .all()
-            .find(|provider| provider.implementation().as_ref() == Some(&default))
-            .map(|provider| provider.id().to_string());
+            .find(|provider| provider.id() == default)
+            .map(|provider| provider.id().to_string())
+            .or_else(|| {
+                self.registry
+                    .all()
+                    .next()
+                    .map(|provider| provider.id().to_string())
+            });
         // 旧 manager 只读"默认 implementation 的那一份" details；没有就退化成空能力。
         let mut environment = default_id
             .as_deref()
@@ -156,8 +161,6 @@ impl Pipeline {
             environment["ops"] = json!([]);
             environment["dtypes"] = json!([]);
         }
-        environment["default_implementation"] = json!(default.as_str());
-        environment["implementations"] = Value::Object(implementations);
         // 旧契约里的 components 段：worker 自带 compiler + evaluator。
         environment["components"] =
             json!({"compiler": true, "evaluator": ["correctness", "performance"]});
@@ -204,7 +207,6 @@ impl Pipeline {
         let mut probe = provider.probe(self.metal.as_ref(), probe_dir)?;
         let mut request: JobRequest = serde_json::from_str(EXAMPLE_JOB)?;
         request.backend = self.backend.clone();
-        request.implementation = provider.implementation();
         // Without an explicit runtime the registry would fall back to the wire
         // default, and the smoke run would exercise the wrong provider.
         request.runtime = Some(provider.id().to_string());

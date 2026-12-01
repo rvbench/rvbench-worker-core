@@ -57,7 +57,7 @@ write_config() { # $1 = 输出路径, $2 = data_dir, $3 = listen, $4 = url, $5 =
 EOF
 }
 
-JOB_BODY=${E2E_JOB_BODY:-'{"backend":"k3","implementation":"native-c","kind":"performance","op":"add","shape":[4096],"dtype":"float32","seed":42,"warmup":3,"repetitions":10,"timeout_secs":180}'}
+JOB_BODY=${E2E_JOB_BODY:-'{"backend":"k3","runtime":"llvm","kind":"performance","op":"add","shape":[4096],"dtype":"float32","seed":42,"warmup":3,"repetitions":10,"timeout_secs":180}'}
 
 run_smoke() { # $1 = 输出目录, $2 = 二进制, $3 = config, $4 = job body JSON
     OUT=$1
@@ -99,7 +99,7 @@ ids=[r.get("id") for r in rs]
 print("backend =", c["backend"])
 print("board_id =", c["board_id"])
 print("runtimes =", ids)
-assert any(i in ("llvm", "spacemit-ep") for i in ids), f"native-c runtime missing: {ids}"
+assert "llvm" in ids, f"llvm runtime missing: {ids}"
 PY
 
     step "4. POST /jobs（native-c add performance）"

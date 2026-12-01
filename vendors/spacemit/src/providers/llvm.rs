@@ -1,8 +1,8 @@
 //! LLVM native-C provider：旧 `runtime/ep.rs` 的 `Ep`（Q9：Phase 1 只改代码内命名）。
 //!
 //! 候选 C 源码由系统编译器（clang/LLVM 或 gcc）编译成 ELF，由 `adapters/native.c`
-//! 的派发表执行与计时。wire id 仍取 contract 的 `RUNTIME_EP`（`"spacemit-ep"`），
-//! Track C 再换值；模块名与配置块已经改成 `llvm`（PLAN §7.6 / Q9）。
+//! 的派发表执行与计时。wire runtime id 是 **`llvm`**（PLAN v3 §9.2 Track C/D4：
+//! `spacemit-ep` → `llvm` 一次性切换，不保留别名、不双读、不迁移历史）。
 //!
 //! 边界（PLAN §5.3）：provider 只拿 `&dyn CommandHost`，看不到板卡、簇与 engine。
 
@@ -11,9 +11,8 @@ use std::time::Duration;
 
 use rvbench_worker_cli::anyhow::{self, Result};
 use rvbench_worker_cli::contract::{
-    JobRequest, JobRequestDtype, KernelImplementation, PhaseResult, RUNTIME_EP, RuntimeDecl,
-    RuntimeDeclDtypesItem, RuntimeDeclEntry, RuntimeDeclLimits, RuntimeDeclToolchain, SourceKind,
-    digest,
+    JobRequest, JobRequestDtype, PhaseResult, RUNTIME_LLVM, RuntimeDecl, RuntimeDeclDtypesItem,
+    RuntimeDeclEntry, RuntimeDeclLimits, RuntimeDeclToolchain, SourceKind, digest,
 };
 use rvbench_worker_cli::metal::{CommandHost, Deadline, Invocation};
 use rvbench_worker_cli::runtime::{
@@ -36,11 +35,10 @@ const SOURCE_KINDS: &[SourceKind] = &[SourceKind::C];
 /// `cc --version` 在正常工具链上远低于 1 秒；唯一变慢的情况是会挂的 wrapper，这里给它上界。
 const PROBE_TIMEOUT_SECS: u64 = 20;
 
-/// wire runtime id 的历史缺省值（Q9 Phase 1 口径：`spacemit-ep`）。
+/// wire runtime id 的缺省值：`llvm`（PLAN v3 §9.2 Track C 的一次切换落点）。
 ///
-/// W40 起 provider 的 id 由 vendor 配置注入（`llvm.id`），这里是缺省值；
-/// Track C（W71）把该缺省值一次性切到 `llvm`。
-pub const DEFAULT_RUNTIME_ID: &str = RUNTIME_EP;
+/// provider 的 id 仍可由 vendor 配置注入（`llvm.id`），但不再有 `spacemit-ep` 别名。
+pub const DEFAULT_RUNTIME_ID: &str = RUNTIME_LLVM;
 
 /// 源码上限（与旧 worker 的 `RuntimeDeclLimits` 一致）。
 const MAX_SOURCE_BYTES: i64 = 1024 * 1024;
@@ -103,8 +101,7 @@ impl Llvm {
 
 impl RuntimeProvider for Llvm {
     fn id(&self) -> &str {
-        // W40：id 由 vendor 配置注入（llvm.id），缺省仍是 RUNTIME_EP（Q9 Phase 1 口径），
-        // Track C 只改缺省值/配置，不动 provider 代码。
+        // id 可由 vendor 配置注入（llvm.id）；缺省就是 Track C 的 `llvm`。
         &self.id
     }
 
@@ -112,12 +109,13 @@ impl RuntimeProvider for Llvm {
         "0.2.0"
     }
 
-    fn implementation(&self) -> Option<KernelImplementation> {
-        Some(KernelImplementation::NativeC)
-    }
-
     fn source_kinds(&self) -> &[SourceKind] {
         SOURCE_KINDS
+    }
+
+    /// native-C 的入口 ABI 是 `c`（C4 删除 implementation 轴后由 provider 自己声明）。
+    fn entry_abi(&self) -> &'static str {
+        "c"
     }
 
     fn accepts(&self, request: &JobRequest) -> Result<()> {
@@ -234,7 +232,7 @@ impl RuntimeProvider for Llvm {
         artifacts.push(artifact(dir, "compile-manifest.json")?);
         let compilation = phase(
             json!({
-                "implementation": KernelImplementation::NativeC,
+                "runtime": self.id(),
                 "compiler": "native-c",
                 "request_sha256": digest(request),
                 "source_sha256": digest(&request.source),
@@ -299,17 +297,19 @@ mod tests {
     /// here without teaching the harness to reject unknown ops fails the build.
     #[test]
     fn wire_id_is_injected_by_vendor_config() {
-        // W40：provider id 由 vendor 配置注入，缺省保持 Q9 Phase 1 的 RUNTIME_EP。
+        // W40：provider id 由 vendor 配置注入；Track C 的缺省值就是 `llvm`。
         let default = Llvm::new(LlvmConfig::new("gcc")).unwrap();
         assert_eq!(default.id(), DEFAULT_RUNTIME_ID);
-        assert_eq!(default.id(), rvbench_worker_cli::contract::RUNTIME_EP);
+        assert_eq!(default.id(), RUNTIME_LLVM);
 
+        // 配置仍然可以注入别的 id（为将来共享 provider 留口），但缺省不是旧名。
         let injected = Llvm::new(LlvmConfig {
-            id: Some("llvm".into()),
+            id: Some("llvm-v2".into()),
             ..LlvmConfig::new("gcc")
         })
         .unwrap();
-        assert_eq!(injected.id(), "llvm");
+        assert_eq!(injected.id(), "llvm-v2");
+        assert_ne!(default.id(), "spacemit-ep");
     }
 
     #[test]
@@ -355,10 +355,10 @@ mod tests {
     }
 
     #[test]
-    fn the_wire_id_still_comes_from_the_legacy_constant() {
-        // Q9：代码内命名改成 llvm，wire id 暂时仍是 contract 的 RUNTIME_EP。
+    fn the_default_wire_id_is_llvm_and_the_entry_abi_is_c() {
+        // Track C：wire id 一次切到 llvm；C4 后 ABI 由 provider 自己声明。
         let llvm = Llvm::new(LlvmConfig::new("gcc")).unwrap();
-        assert_eq!(llvm.id(), rvbench_worker_cli::contract::RUNTIME_EP);
-        assert_eq!(llvm.implementation(), Some(KernelImplementation::NativeC));
+        assert_eq!(llvm.id(), "llvm");
+        assert_eq!(llvm.entry_abi(), "c");
     }
 }

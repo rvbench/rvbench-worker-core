@@ -540,7 +540,7 @@ pub struct RuntimeDeclLimits {
     ///Constraint: minimum=1
     pub max_source_bytes: i64,
 }
-///Runtime provider 的稳定标识，不带版本。例：spacemit-ep / spacemit-triton / ruyiai-sdk。
+///Runtime provider 的稳定标识，不带版本。例：llvm / triton / ruyiai-sdk。
 pub type RuntimeName = String;
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct RuntimeIsolation {
@@ -985,8 +985,6 @@ pub struct RankingGroup {
     pub entries: Vec<RankedResult>,
     pub environment_sha256: String,
     pub group_id: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub implementation: Option<KernelImplementation>,
     pub op: String,
     ///Constraint: minimum=0
     pub repetitions: i64,
@@ -1017,8 +1015,6 @@ pub struct ResultEntry {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     pub evaluation_status: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub implementation: Option<KernelImplementation>,
     pub job_id: String,
     pub kind: JobKind,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2068,8 +2064,6 @@ pub struct JobRequest {
     ///Constraint: pattern=`^[A-Za-z_][A-Za-z0-9_]{0,63}$`
     #[serde(skip_serializing_if = "Option::is_none")]
     pub entry: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub implementation: Option<KernelImplementation>,
     pub kind: JobKind,
     ///Constraint: pattern=`^[a-z][a-z0-9_]{0,47}$`
     pub op: String,
@@ -2130,33 +2124,6 @@ impl AsRef<str> for SourceKind {
 }
 ///请求侧的 runtime 选择，可钉 major.minor[.patch]。省略版本表示取槽位声明的默认版本。
 pub type RuntimeRef = String;
-///已废弃：改用 JobRequest.runtime。保留一年用于双向映射，k1 的 native-c 映射 spacemit-ep，k3 的 triton 映射 spacemit-triton。
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, Default)]
-pub enum KernelImplementation {
-    #[default]
-    #[serde(rename = "native-c")]
-    NativeC,
-    #[serde(rename = "triton")]
-    Triton,
-}
-impl KernelImplementation {
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            Self::NativeC => "native-c",
-            Self::Triton => "triton",
-        }
-    }
-}
-impl ::std::fmt::Display for KernelImplementation {
-    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
-impl AsRef<str> for KernelImplementation {
-    fn as_ref(&self) -> &str {
-        self.as_str()
-    }
-}
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, Default)]
 pub enum JobRequestDtype {
     #[default]

@@ -32,7 +32,7 @@ src/vendor.rs     # CHIPS + open() + providers() + SpacemitVendor（worker_cli::
 src/config.rs     # SpacemitConfig = flatten(EngineConfig) + board + llvm/triton/ruyi
 src/metal.rs      # SpacemitMetal：CommandHost + Metal + Affinity + 通用 perf 采集
 src/chips/{mod,k1,k3,k5}.rs   # 每芯片一份 BoardProfile（五段 profile set）+ 采集计划
-src/providers/{mod,llvm}.rs   # 厂家 provider（llvm = 旧 spacemit-ep）
+src/providers/{mod,llvm}.rs   # 厂家 provider（wire runtime id = llvm，旧 spacemit-ep 已按 D4 改名）
 adapters/native.c # llvm provider 的 C harness（从旧仓逐字节拷入，sha256 一致）
 ```
 
@@ -45,7 +45,7 @@ adapters/native.c # llvm provider 的 C harness（从旧仓逐字节拷入，sha
   `Metal`（capture）+ `Affinity`（AI-thread `bash -c` 脚本原样迁入）。三态 `board.ai_thread`：
   未配置跟随 profile 声明，显式 `false` 强制关闭（host/CI 没有 `/proc/set_ai_thread`）。
 - **显式失败**：`ChipUnsupported` / `ChipNotCompiled` / `WireBackendMissing`，禁止回退 K3。
-- **provider**：`llvm`（旧 `spacemit-ep`）已实现，含旧 `EpConfig` 的 op 收窄校验与 3 个单测；
+- **provider**：`llvm`（wire runtime id 即 `llvm`；旧 `spacemit-ep` 已在 Track C 一次切换删除）已实现，含旧 `EpConfig` 的 op 收窄校验与 3 个单测；
   `triton` / `ruyi` 块配置了即显式报错（**不静默忽略**）。
 - **装配**：`main.rs` 是薄入口 `worker_cli::main::<SpacemitVendor>()`；配置走 `SpacemitConfig`
   （`#[serde(flatten)] EngineConfig` + `board` + provider 块），新格式 `board.chip`，旧 `board.backend` 归一。
@@ -55,7 +55,7 @@ adapters/native.c # llvm provider 的 C harness（从旧仓逐字节拷入，sha
 | 项 | 结论 |
 | --- | --- |
 | `WorkerBuilder` 只接 `Box<dyn RuntimeProvider>` | ✅ engine 通过 `Vec<Box<dyn RuntimeProvider>>` 注入，无任何具体 provider 类型（`cargo tree -p rvbench-worker-engine` 不含 provider 具体 crate，红线 3/12） |
-| 共享 provider 的 id 由 vendor 配置注入 | ✅ `llvm.id`（缺省 = contract 的 `RUNTIME_EP`，Q9 Phase 1 口径）；`Llvm::id()` 返回注入值，Track C 只改缺省值/配置，不动 provider 代码 |
+| 共享 provider 的 id 由 vendor 配置注入 | ✅ `llvm.id`（缺省 = `DEFAULT_RUNTIME_ID` = `llvm`，Track C 的一次切换落点）；`Llvm::id()` 返回注入值 |
 | `triton` 外置到 `rvbench-triton-runtime` | ⏸ **条件不满足**：该仓仍是空仓（无任何 commit），按 PLAN §10.2 处理为"**暂留厂家 + 记录**"，本轮不搬。配置写 `triton` 块 → 启动显式失败（见 `providers()`） |
 | `ruyi` 外置 | ⏸ 已外置到 `rvbench-ruyi-runtime`（私有仓）；本轮不接线，配置写 `ruyi` 块 → 启动显式失败 |
 | `llvm` 与 `adapters/native.c` 留厂家 | ✅ harness、编译参数与派发表都是厂家的；`adapters/native.c` sha256 与旧仓一致 |
@@ -64,6 +64,17 @@ adapters/native.c # llvm provider 的 C harness（从旧仓逐字节拷入，sha
 **为什么 triton 暂留厂家**：PLAN §10.2 把 "triton 外置" 的条件写成"有空仓首 commit 才做"；
 本轮 `git log` 该仓报 `your current branch 'main' does not have any commits yet`，条件不满足。
 把它搬到一个空仓会制造一个无法验证的依赖，比留在厂家更糟。
+
+## W71 · Track C（D4 runtime id 一次切换 + C4 删除 implementation 轴）
+
+| 项 | 落地状态 |
+| --- | --- |
+| C1 contract | `RUNTIME_EP`/`RUNTIME_TRITON` → **`RUNTIME_LLVM="llvm"` / `RUNTIME_TRITON="triton"`**；`default_runtime(backend)` 直接返回 runtime id（k3→triton，其余→llvm）；`runtime_ref` 缺省值改由它决定 |
+| C2 vendor | 配置块 `ep` → `llvm`（Phase 1 已完成）；`EpConfig` → `LlvmConfig`（已完成）；模块 `providers/ep.rs` → `providers/llvm.rs`（已完成）；wire id 缺省 **`llvm`**（Track C 落点）；旧 `ep` / 顶层 `backend` 配置块**启动失败并提示**（`SpacemitConfig::reject_removed_blocks`） |
+| C4 | `KernelImplementation` 轴从 wire 删除：`JobRequest.implementation`、`ResultEntry.implementation`、`RankingGroup.implementation`、`default_implementation`、`runtime_of_implementation` 全部移除；`RuntimeProvider::implementation()` 移除、改由 provider 声明 `entry_abi()`；console 投影的分组轴改为 `runtime`（`RuntimeStamp`） |
+| 无别名 | 不保留 `spacemit-ep` / `spacemit-triton` / `native-c` / `tilelang` 任何别名或双读；旧配置直接报错 |
+
+**注意**：`environment` 里不再有 `default_implementation` / `implementations`；能力只从 `runtimes[]` 读。
 
 ## 改动边界
 

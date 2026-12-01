@@ -1,6 +1,6 @@
 {
   "backend": "k3",
-  "implementation": "native-c",
+  "runtime": "llvm",
   "kind": "correctness",
   "op": "add",
   "shape": [4096],

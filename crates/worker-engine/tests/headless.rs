@@ -14,8 +14,7 @@ use rvbench_metal_interface::{
 };
 use rvbench_runtime_interface::{Bench, Prepared, Probe, RuntimeProvider, phase};
 use rvbench_worker_contract::{
-    EXAMPLE_JOB, JobKind, JobRequest, KernelImplementation, PhaseStatus, RuntimeDeclDtypesItem,
-    SourceKind, digest,
+    EXAMPLE_JOB, JobKind, JobRequest, PhaseStatus, RuntimeDeclDtypesItem, SourceKind, digest,
 };
 use rvbench_worker_engine::{EngineConfig, HwConfig, WorkerBuilder};
 use serde_json::json;
@@ -68,7 +67,7 @@ fn test_config(data: &Scratch) -> EngineConfig {
 struct FakeProvider {
     id: &'static str,
     version: &'static str,
-    implementation: Option<KernelImplementation>,
+    entry_abi: &'static str,
     source_kinds: Vec<SourceKind>,
     requirements: Vec<Requirement>,
 }
@@ -78,7 +77,7 @@ impl FakeProvider {
         Self {
             id: "fake-runtime",
             version: "0.1.0",
-            implementation: Some(KernelImplementation::Triton),
+            entry_abi: "python",
             source_kinds: vec![SourceKind::Python, SourceKind::Triton],
             requirements: Vec::new(),
         }
@@ -88,7 +87,7 @@ impl FakeProvider {
         Self {
             id,
             version: "0.1.0",
-            implementation: Some(KernelImplementation::NativeC),
+            entry_abi: "c",
             source_kinds: vec![SourceKind::C],
             requirements: Vec::new(),
         }
@@ -104,12 +103,12 @@ impl RuntimeProvider for FakeProvider {
         self.version
     }
 
-    fn implementation(&self) -> Option<KernelImplementation> {
-        self.implementation.clone()
-    }
-
     fn source_kinds(&self) -> &[SourceKind] {
         &self.source_kinds
+    }
+
+    fn entry_abi(&self) -> &'static str {
+        self.entry_abi
     }
 
     fn requirements(&self) -> &[Requirement] {
@@ -172,7 +171,6 @@ impl RuntimeProvider for FakeProvider {
 fn sample_request(runtime: &str) -> JobRequest {
     let mut request: JobRequest = serde_json::from_str(EXAMPLE_JOB).expect("example job parses");
     request.runtime = Some(runtime.to_string());
-    request.implementation = Some(KernelImplementation::Triton);
     request
 }
 
@@ -198,9 +196,11 @@ fn builder_accepts_non_vendor_metal_and_builds_catalogue() {
 
     let environment = &worker.catalogue.environment;
     assert_eq!(environment["runtimes"].as_array().unwrap().len(), 1);
-    assert_eq!(environment["default_implementation"], "triton");
+    // C4：environment 不再有 implementation 轴，能力只在 runtimes[] 里。
+    assert!(environment.get("default_implementation").is_none());
+    assert!(environment.get("implementations").is_none());
     assert_eq!(environment["components"]["compiler"], true);
-    assert_eq!(environment["implementations"]["triton"]["ops"][0], "add");
+    assert_eq!(environment["runtimes"][0]["ops"][0], "add");
     assert_eq!(environment["architecture"], std::env::consts::ARCH);
     assert_eq!(worker.pipeline.backend().as_str(), "k3");
 
@@ -389,14 +389,14 @@ fn providers_with_unmet_requirements_are_declared_unavailable() {
         .expect("unmet runtime is still declared");
     assert!(!unavailable.ready);
     assert!(unavailable.ops.is_empty());
-    assert_eq!(
-        worker.catalogue.environment["implementations"]["native-c"]["ready"],
-        false
-    );
-    let error = worker.catalogue.environment["implementations"]["native-c"]["error"]
-        .as_str()
-        .unwrap();
-    assert!(error.contains("requirements not met"), "{error}");
+    // C4：能力与环境摘要只在 runtimes[] 里，没有 implementation 轴。
+    let declared = worker.catalogue.environment["runtimes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|runtime| runtime["id"] == "fake-unmet")
+        .expect("unmet runtime is declared in environment.runtimes[]");
+    assert_eq!(declared["ready"], false);
 }
 
 #[test]

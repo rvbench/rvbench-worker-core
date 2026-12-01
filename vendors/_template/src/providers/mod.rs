@@ -47,12 +47,12 @@ impl RuntimeProvider for ExampleProvider {
         "0.1.0"
     }
 
-    fn implementation(&self) -> Option<KernelImplementation> {
-        Some(KernelImplementation::NativeC)
-    }
-
     fn source_kinds(&self) -> &[SourceKind] {
         &[SourceKind::C]
+    }
+
+    fn entry_abi(&self) -> &'static str {
+        "c"
     }
 
     fn accepts(&self, request: &JobRequest) -> Result<()> {

@@ -33,6 +33,17 @@ pub struct Console {
     pub started: f64,
     pub identity: Option<(String, String, String)>,
 }
+/// 结果上的 runtime 归属（`RuntimeStamp`）。
+///
+/// C4 删除 `implementation` 轴后，这是唯一的 runtime 归属来源：id 取自请求
+/// （省缺时用 backend 的默认 runtime id），version 只在请求显式钉版本时给出
+/// （`null` 表示该值由请求推导、未经观测确认，与 wire 的 RuntimeStamp 语义一致）。
+fn runtime_stamp(request: &JobRequest) -> Value {
+    let reference = runtime_ref(request);
+    let (id, version) = split_runtime_ref(&reference);
+    json!({"id": id, "version": version})
+}
+
 pub fn escape(v: &str) -> String {
     v.replace('\\', "\\\\")
         .replace('"', "\\\"")
@@ -177,7 +188,7 @@ impl Console {
                 })
                 .map(|a| a.sha256.clone());
             let mut row = json!({"job_id":r.job_id,"submitted_at":r.submitted_at,"backend":r.request.backend,"kind":r.request.kind,"state":r.state,"op":r.request.op,"shape":r.request.shape,"dtype":r.request.dtype,"worker_id":r.worker_id,"board_id":r.board_id,"source_sha256":implementation.clone().unwrap_or_else(||digest(&r.request.source)),"compilation_status":r.compilation.as_ref().map(|p|p.status.as_str()).unwrap_or("unknown"),"evaluation_status":r.evaluation.as_ref().map(|p|p.status.as_str()).unwrap_or("unknown")});
-            row["implementation"] = json!(crate::implementation(&r.request));
+            row["runtime"] = runtime_stamp(&r.request);
             if let Some(x) = ms {
                 row["median_ms"] = json!(x);
             }
@@ -213,14 +224,6 @@ impl Console {
             let mut env = details["environment"].clone();
             if let Some(env) = env.as_object_mut() {
                 env.remove("probe_compilation");
-                if let Some(modes) = env
-                    .get_mut("implementations")
-                    .and_then(Value::as_object_mut)
-                {
-                    for mode in modes.values_mut().filter_map(Value::as_object_mut) {
-                        mode.remove("probe_compilation");
-                    }
-                }
             }
             let harness = comp
                 .artifacts
@@ -231,7 +234,7 @@ impl Console {
                 continue;
             }
             let env_hash = digest(&env);
-            let context = json!({"board_id":r.board_id,"backend":r.request.backend,"implementation":crate::implementation(&r.request),"op":r.request.op,"shape":r.request.shape,"dtype":r.request.dtype,"seed":r.request.seed,"warmup":r.request.warmup,"repetitions":r.request.repetitions,"environment_sha256":env_hash,"clock":eval["clock"],"harness_sha256":harness.unwrap().sha256});
+            let context = json!({"board_id":r.board_id,"backend":r.request.backend,"runtime":runtime_stamp(&r.request),"op":r.request.op,"shape":r.request.shape,"dtype":r.request.dtype,"seed":r.request.seed,"warmup":r.request.warmup,"repetitions":r.request.repetitions,"environment_sha256":env_hash,"clock":eval["clock"],"harness_sha256":harness.unwrap().sha256});
             let group_id = digest(&context);
             let (mut group, latest) = groups
                 .remove(&group_id)
@@ -643,10 +646,19 @@ mod tests {
     fn ranking_separates_runtimes_and_ignores_probe_artifacts() {
         let c = Console::new("worker", None);
         let mut a = measured("A", "a");
-        a.request.implementation = Some(KernelImplementation::NativeC);
-        a.compilation.as_mut().unwrap().details.additional_properties.insert("environment".into(), json!({
-            "implementations":{"native-c":{"ready":true,"probe_compilation":{"random_path":"first","smoke_ms":10}}}
-        }));
+        a.request.runtime = Some("llvm".into());
+        a.compilation
+            .as_mut()
+            .unwrap()
+            .details
+            .additional_properties
+            .insert(
+                "environment".into(),
+                json!({
+                    "runtimes":[{"id":"llvm","ready":true}],
+                    "probe_compilation":{"random_path":"first","smoke_ms":10}
+                }),
+            );
         let mut b = a.clone();
         b.job_id = id();
         b.submitted_at = "2000-01-01".into();
@@ -656,11 +668,10 @@ mod tests {
             .details
             .additional_properties
             .get_mut("environment")
-            .unwrap()["implementations"]["native-c"]["probe_compilation"] =
-            json!({"random_path":"second","smoke_ms":20});
+            .unwrap()["probe_compilation"] = json!({"random_path":"second","smoke_ms":20});
         let mut t = a.clone();
         t.job_id = id();
-        t.request.implementation = Some(KernelImplementation::Triton);
+        t.request.runtime = Some("triton".into());
         c.update(
             vec![(&a, "direct"), (&b, "direct"), (&t, "direct")],
             vec![],

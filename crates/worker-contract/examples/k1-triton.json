@@ -1,6 +1,6 @@
 {
   "backend": "k1",
-  "implementation": "triton",
+  "runtime": "triton",
   "kind": "correctness",
   "op": "abs",
   "shape": [4096],

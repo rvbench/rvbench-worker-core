@@ -68,7 +68,7 @@ impl SpacemitBoardConfig {
 /// LLVM native-C provider 配置（旧 `EpConfig`，模块名已改为 `llvm`）。
 ///
 /// 校验与 op 收窄在 `providers/llvm.rs`（`LlvmConfig::validate` / `LlvmConfig::ops`）：
-/// wire id 仍取 `RUNTIME_EP` 常量是 Q9 的 Phase 1 口径，Track C 再换。
+/// wire id 由 `LlvmConfig.id` 注入，缺省 `llvm`（PLAN v3 §9.2 Track C）。
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(crate = "rvbench_worker_cli::serde", deny_unknown_fields)]
 pub struct LlvmConfig {
@@ -80,8 +80,7 @@ pub struct LlvmConfig {
     /// wire runtime id。PLAN v3 §7.6 / W40：共享 provider 的 id 由 vendor 配置注入，
     /// 不再从 contract 常量硬取（为 Track C 的 `llvm` 一次切换铺路）。
     ///
-    /// 缺省 = contract 的历史值 `RUNTIME_EP`（`spacemit-ep`），保证 Q9 的 Phase 1 口径不变；
-    /// Track C 之后缺省值改为 `llvm`。
+    /// 缺省 = `DEFAULT_RUNTIME_ID`（`llvm`，Track C 的一次切换落点）。
     #[serde(default)]
     pub id: Option<String>,
 }
@@ -136,7 +135,16 @@ pub struct SpacemitConfig {
     pub engine: EngineConfig,
     /// 板级选择与部署配置（新格式 `board.chip`）。
     pub board: SpacemitBoardConfig,
-    /// LLVM native-C 安装（旧 `ep` 块）。
+    /// **已删除**的旧 `ep` 块（PLAN v3 §9.2 Track C：`spacemit-ep` → `llvm`，D4 一次切换）。
+    ///
+    /// 显式接住它是为了"启动失败并提示"而不是被 flatten 静默忽略；见
+    /// [`SpacemitConfig::reject_removed_blocks`]。
+    #[serde(default)]
+    pub ep: Option<rvbench_worker_cli::serde_json::Value>,
+    /// **已删除**的旧顶层 `backend` 块（旧 worker 的芯片 + provider 容器）。
+    #[serde(default)]
+    pub backend: Option<rvbench_worker_cli::serde_json::Value>,
+    /// LLVM native-C 安装（新格式；旧名 `ep`）。
     #[serde(default)]
     pub llvm: Option<LlvmConfig>,
     /// Triton 安装（本轮未实现，配置即启动失败）。
@@ -145,6 +153,26 @@ pub struct SpacemitConfig {
     /// Ruyi 安装（本轮未实现，配置即启动失败）。
     #[serde(default)]
     pub ruyi: Option<RuyiConfig>,
+}
+
+impl SpacemitConfig {
+    /// Track C 的显式拒绝：旧 `ep` / 顶层 `backend` 块必须**启动失败并提示**，
+    /// 不静默忽略（PLAN §9.2 / TICKETS W71 验收）。
+    ///
+    /// 调用点：`SpacemitVendor::open` 与 `SpacemitVendor::providers`（装配早期）。
+    pub fn reject_removed_blocks(&self) -> rvbench_worker_cli::anyhow::Result<()> {
+        if self.ep.is_some() {
+            rvbench_worker_cli::anyhow::bail!(
+                "配置块 `ep` 已删除（PLAN v3 §9.2 Track C：`spacemit-ep` → `llvm`，D4 一次切换、不保留别名）：                 把 `ep` 块改名为 `llvm`，并把 `canonical_implementation` 等旧字段删掉"
+            );
+        }
+        if self.backend.is_some() {
+            rvbench_worker_cli::anyhow::bail!(
+                "配置块 `backend` 已删除（旧 worker 的芯片 + provider 容器）：                 改用顶层 `board.chip = \"spacemit-k3\"` 与 `llvm` / `triton` / `ruyi` 块；                 采集预算用 `hw` 块"
+            );
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -203,6 +231,45 @@ mod tests {
             config.environment.get("PATH").map(String::as_str),
             Some("/usr/bin")
         );
+    }
+
+    #[test]
+    fn removed_ep_and_backend_blocks_fail_loudly() {
+        // Track C 的一次切换：旧 `ep` 块必须启动失败并提示（不静默忽略）。
+        let old_ep: SpacemitConfig = serde_json::from_str(
+            r#"{"listen":"127.0.0.1:18802","board":{"chip":"spacemit-k3"},
+                "ep":{"cc":"gcc"}}"#,
+        )
+        .expect("lenient parse so the error can name the key");
+        let error = old_ep
+            .reject_removed_blocks()
+            .expect_err("ep block must be rejected");
+        let message = error.to_string();
+        assert!(message.contains("ep"), "{message}");
+        assert!(message.contains("llvm"), "{message}");
+        assert!(message.contains("已删除"), "{message}");
+
+        // 旧顶层 backend 块（旧 worker 的芯片 + provider 容器）同样必须失败。
+        let old_backend: SpacemitConfig = serde_json::from_str(
+            r#"{"listen":"127.0.0.1:18802","board":{"chip":"spacemit-k3"},
+                "backend":{"backend":"k3","ep":{"cc":"gcc"}}}"#,
+        )
+        .expect("lenient parse so the error can name the key");
+        let error = old_backend
+            .reject_removed_blocks()
+            .expect_err("legacy backend block must be rejected");
+        let message = error.to_string();
+        assert!(message.contains("board.chip"), "{message}");
+        assert!(message.contains("已删除"), "{message}");
+
+        // 新格式（board.chip + llvm 块）通过。
+        let new_format: SpacemitConfig = serde_json::from_str(
+            r#"{"listen":"127.0.0.1:18802","board":{"chip":"spacemit-k3"},"llvm":{"cc":"gcc"}}"#,
+        )
+        .expect("new format parses");
+        new_format
+            .reject_removed_blocks()
+            .expect("new format must pass");
     }
 
     #[test]

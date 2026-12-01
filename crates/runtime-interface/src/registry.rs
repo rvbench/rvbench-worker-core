@@ -44,8 +44,7 @@ mod tests {
     use anyhow::Result;
     use rvbench_metal_interface::{CommandHost, Deadline, Requirement};
     use rvbench_worker_contract::{
-        EXAMPLE_JOB, JobRequest, KernelImplementation, PhaseResult, RUNTIME_EP, RUNTIME_TRITON,
-        SourceKind,
+        EXAMPLE_JOB, JobRequest, PhaseResult, RUNTIME_LLVM, RUNTIME_TRITON, SourceKind,
     };
     use std::path::Path;
 
@@ -54,7 +53,7 @@ mod tests {
     struct FakeProvider {
         id: &'static str,
         version: &'static str,
-        implementation: Option<KernelImplementation>,
+        entry_abi: &'static str,
         source_kinds: Vec<SourceKind>,
     }
 
@@ -62,13 +61,13 @@ mod tests {
         fn new(
             id: &'static str,
             version: &'static str,
-            implementation: Option<KernelImplementation>,
+            entry_abi: &'static str,
             source_kinds: Vec<SourceKind>,
         ) -> Self {
             Self {
                 id,
                 version,
-                implementation,
+                entry_abi,
                 source_kinds,
             }
         }
@@ -81,11 +80,11 @@ mod tests {
         fn version(&self) -> &str {
             self.version
         }
-        fn implementation(&self) -> Option<KernelImplementation> {
-            self.implementation.clone()
-        }
         fn source_kinds(&self) -> &[SourceKind] {
             &self.source_kinds
+        }
+        fn entry_abi(&self) -> &'static str {
+            self.entry_abi
         }
         fn accepts(&self, _request: &JobRequest) -> Result<()> {
             Ok(())
@@ -112,11 +111,11 @@ mod tests {
         }
     }
 
-    fn ep() -> Box<dyn RuntimeProvider> {
+    fn llvm() -> Box<dyn RuntimeProvider> {
         Box::new(FakeProvider::new(
-            RUNTIME_EP,
+            RUNTIME_LLVM,
             "0.1.0",
-            Some(KernelImplementation::NativeC),
+            "c",
             vec![SourceKind::C],
         ))
     }
@@ -125,7 +124,7 @@ mod tests {
         Box::new(FakeProvider::new(
             RUNTIME_TRITON,
             version,
-            Some(KernelImplementation::Triton),
+            "python",
             vec![SourceKind::Python, SourceKind::Triton],
         ))
     }
@@ -138,10 +137,10 @@ mod tests {
 
     #[test]
     fn runtime_ref_selects_its_provider() {
-        let registry = Registry::new(vec![ep(), triton("0.3.1")]);
+        let registry = Registry::new(vec![llvm(), triton("0.3.1")]);
         assert_eq!(
-            registry.select(&request(Some(RUNTIME_EP))).unwrap().id(),
-            RUNTIME_EP
+            registry.select(&request(Some(RUNTIME_LLVM))).unwrap().id(),
+            RUNTIME_LLVM
         );
         assert_eq!(
             registry
@@ -166,7 +165,7 @@ mod tests {
     #[test]
     fn an_unconfigured_stack_is_reported_as_not_installed() {
         // Same request, but this deployment never injected that stack.
-        let registry = Registry::new(vec![ep(), triton("0.3.1")]);
+        let registry = Registry::new(vec![llvm(), triton("0.3.1")]);
         let rejected = registry
             .select(&request(Some("not-installed-runtime")))
             .err();

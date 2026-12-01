@@ -19,8 +19,8 @@ use rvbench_metal_interface::testing::FakeMetal;
 use rvbench_metal_interface::{CommandHost, Deadline, Invocation};
 use rvbench_runtime_interface::{Bench, Prepared, Probe, RuntimeProvider, phase};
 use rvbench_worker_contract::{
-    Assignment, DeliveryMode, EXAMPLE_JOB, JobKind, JobRecord, JobRequest, KernelImplementation,
-    RuntimeDeclDtypesItem, SourceKind, digest, id, seconds, terminal,
+    Assignment, DeliveryMode, EXAMPLE_JOB, JobKind, JobRecord, JobRequest, RuntimeDeclDtypesItem,
+    SourceKind, digest, id, seconds, terminal,
 };
 use rvbench_worker_engine::{EngineConfig, Executor, Worker, WorkerBuilder};
 use serde_json::json;
@@ -91,12 +91,12 @@ impl RuntimeProvider for FakeProvider {
         "0.1.0"
     }
 
-    fn implementation(&self) -> Option<KernelImplementation> {
-        Some(KernelImplementation::Triton)
-    }
-
     fn source_kinds(&self) -> &[SourceKind] {
         &[SourceKind::Python, SourceKind::Triton]
+    }
+
+    fn entry_abi(&self) -> &'static str {
+        "python"
     }
 
     fn accepts(&self, _request: &JobRequest) -> Result<()> {
@@ -171,7 +171,6 @@ pub fn build_worker_with(config: EngineConfig) -> anyhow::Result<Worker> {
 pub fn sample_request(kind: JobKind) -> JobRequest {
     let mut request: JobRequest = serde_json::from_str(EXAMPLE_JOB).expect("example job parses");
     request.runtime = Some(RUNTIME_ID.to_string());
-    request.implementation = None;
     request.kind = kind;
     request.op = "add".to_string();
     request.shape = vec![128];

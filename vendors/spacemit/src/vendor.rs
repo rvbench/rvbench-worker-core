@@ -279,12 +279,15 @@ impl rvbench_worker_cli::Vendor for SpacemitVendor {
     }
 
     fn open(config: &Self::Config) -> Result<Box<dyn Metal>> {
+        // Track C：旧 `ep` / 顶层 `backend` 块必须启动失败并提示（不静默忽略）。
+        config.reject_removed_blocks()?;
         open(&config.board)
     }
 
     fn providers(
         config: &Self::Config,
     ) -> Result<Vec<Box<dyn rvbench_worker_cli::runtime::RuntimeProvider>>> {
+        config.reject_removed_blocks()?;
         providers(config)
     }
 }
@@ -440,12 +443,9 @@ mod tests {
             spacemit_config(r#"{"board": {"chip": "spacemit-k3"}, "llvm": {"cc": "gcc"}}"#);
         let providers = providers(&config).expect("llvm provider");
         assert_eq!(providers.len(), 1);
-        // Q9：wire id 仍是 contract 的 RUNTIME_EP（"spacemit-ep"），Track C 再换。
-        assert_eq!(providers[0].id(), rvbench_worker_cli::contract::RUNTIME_EP);
-        assert_eq!(
-            providers[0].implementation(),
-            Some(rvbench_worker_cli::contract::KernelImplementation::NativeC)
-        );
+        // Track C：wire id 一次切到 llvm；C4 后 ABI 由 provider 自己声明。
+        assert_eq!(providers[0].id(), "llvm");
+        assert_eq!(providers[0].entry_abi(), "c");
         assert_eq!(providers[0].source_kinds().len(), 1);
     }
 

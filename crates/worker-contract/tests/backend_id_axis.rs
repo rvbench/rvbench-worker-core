@@ -6,8 +6,8 @@
 //! - 非法值（空串 / 大写 / 空格 / 前导连字符 / 超长）由 schema `pattern` 拒绝。
 
 use rvbench_worker_contract::{
-    BackendId, HISTORICAL_K1, HISTORICAL_K3, JobRequest, KernelImplementation,
-    default_implementation, validate,
+    BackendId, HISTORICAL_K1, HISTORICAL_K3, JobRequest, RUNTIME_LLVM, RUNTIME_TRITON,
+    default_runtime, validate,
 };
 use serde_json::{Value, json};
 
@@ -35,19 +35,20 @@ fn historical_backends_keep_their_byte_identity() {
 }
 
 #[test]
-fn historical_implementation_mapping_is_unchanged() {
-    // k1 -> native-c，k3 -> triton；新芯片没有历史 implementation 轴。
+fn historical_backend_default_runtime_mapping_is_unchanged() {
+    // C4 删除 implementation 轴后，k1/k3 的默认 runtime 落点保持原语义：
+    // k1 的 native-c -> llvm；k3 的 triton -> triton；新芯片默认 llvm。
     assert_eq!(
-        default_implementation(&BackendId::from(HISTORICAL_K1)),
-        KernelImplementation::NativeC
+        default_runtime(&BackendId::from(HISTORICAL_K1)),
+        RUNTIME_LLVM
     );
     assert_eq!(
-        default_implementation(&BackendId::from(HISTORICAL_K3)),
-        KernelImplementation::Triton
+        default_runtime(&BackendId::from(HISTORICAL_K3)),
+        RUNTIME_TRITON
     );
     assert_eq!(
-        default_implementation(&BackendId::from("zhihe-a210")),
-        KernelImplementation::NativeC
+        default_runtime(&BackendId::from("zhihe-a210")),
+        RUNTIME_LLVM
     );
 }
 
