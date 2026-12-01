@@ -1550,6 +1550,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "rvbench-worker-sophgo"
+version = "0.1.0"
+dependencies = [
+ "rvbench-worker-cli",
+]
+
+[[package]]
 name = "rvbench-worker-spacemit"
 version = "0.1.0"
 dependencies = [
@@ -1561,6 +1568,13 @@ name = "rvbench-worker-webui"
 version = "0.1.0"
 dependencies = [
  "axum",
+]
+
+[[package]]
+name = "rvbench-worker-zhihe"
+version = "0.1.0"
+dependencies = [
+ "rvbench-worker-cli",
 ]
 
 [[package]]
