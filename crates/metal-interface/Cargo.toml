@@ -4,5 +4,7 @@ version.workspace = true
 edition.workspace = true
 description = "Machine facts only: Metal / BoardProfile / ChipDescriptor / CommandHost. Wire-free by construction"
 
+# 红线 4：只依赖 std / anyhow / libc。不得出现 wire、axum、reqwest、rusqlite、厂家代码。
 [dependencies]
 anyhow = "1"
+libc = "0.2"

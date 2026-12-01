@@ -6,5 +6,30 @@
 //! - `ChipDescriptor.wire_backend` 是唯一与 wire 有关的字段，且只是字符串，
 //!   由 engine 解析成 `BackendId`，解析失败即 `WireBackendMissing`。
 //!
-//! **Phase 0 状态**：空壳。类型面在 Phase 1 落地（`chip.rs` / `profile.rs` / `machine.rs` /
-//! `process.rs` / `capture.rs`）。此处不提前定义签名，避免与 Phase 1 的类型面返工。
+//! 模块：
+//! - [`chip`]：`ChipId` / `ChipStatus` / `ChipDescriptor`（芯片身份）；
+//! - [`profile`]：五个 profile set + 派生视图 + P1–P6 校验；
+//! - [`machine`]：`CommandHost` / `Invocation` / `Deadline` / `Metal` / `Affinity` / `HostFacts`；
+//! - [`capture`]：`CaptureBudget` / `Capture`（wire-free 的采集结果）；
+//! - [`process`]：进程组隔离与超时（唯一允许出现 unsafe 的模块，红线 11）；
+//! - [`testing`]：`FakeMetal`（engine 的防污染阀，§5.7）。
+
+pub mod capture;
+pub mod chip;
+pub mod machine;
+pub mod process;
+pub mod profile;
+pub mod testing;
+
+pub use capture::{Capture, CaptureBudget, ClusterCapture, CounterValue, DerivedValue};
+pub use chip::{ChipDescriptor, ChipId, ChipStatus};
+pub use machine::{
+    Affinity, AffinityPlan, AffinityRequest, CommandHost, Deadline, HostFacts, Invocation, Metal,
+    MetalExt, WithAffinity,
+};
+pub use profile::{
+    BoardProfile, BoardProperties, Cluster, ClusterKind, ContextDecl, CounterDecl, CpuFacts,
+    DerivedDecl, ExecutionSet, IdentitySet, MeasurementSet, PmuFacts, ProfileError, Requirement,
+    ToolchainSet, TopologySet, unmet,
+};
+pub use testing::FakeMetal;
