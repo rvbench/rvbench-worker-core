@@ -36,6 +36,12 @@ const SOURCE_KINDS: &[SourceKind] = &[SourceKind::C];
 /// `cc --version` 在正常工具链上远低于 1 秒；唯一变慢的情况是会挂的 wrapper，这里给它上界。
 const PROBE_TIMEOUT_SECS: u64 = 20;
 
+/// wire runtime id 的历史缺省值（Q9 Phase 1 口径：`spacemit-ep`）。
+///
+/// W40 起 provider 的 id 由 vendor 配置注入（`llvm.id`），这里是缺省值；
+/// Track C（W71）把该缺省值一次性切到 `llvm`。
+pub const DEFAULT_RUNTIME_ID: &str = RUNTIME_EP;
+
 /// 源码上限（与旧 worker 的 `RuntimeDeclLimits` 一致）。
 const MAX_SOURCE_BYTES: i64 = 1024 * 1024;
 
@@ -77,13 +83,16 @@ impl LlvmConfig {
 pub struct Llvm {
     config: LlvmConfig,
     ops: Vec<String>,
+    /// effective wire runtime id（由 vendor 配置注入，缺省 DEFAULT_RUNTIME_ID）
+    id: String,
 }
 
 impl Llvm {
     pub fn new(config: LlvmConfig) -> Result<Self> {
         config.validate()?;
         let ops = config.ops();
-        Ok(Self { config, ops })
+        let id = config.runtime_id().to_string();
+        Ok(Self { config, ops, id })
     }
 
     /// 声明的 op 集（probe 与测试用）。
@@ -94,8 +103,9 @@ impl Llvm {
 
 impl RuntimeProvider for Llvm {
     fn id(&self) -> &str {
-        // Q9：Phase 1 只改代码内命名；wire id 仍取 contract 的 RUNTIME_EP，Track C 再换。
-        RUNTIME_EP
+        // W40：id 由 vendor 配置注入（llvm.id），缺省仍是 RUNTIME_EP（Q9 Phase 1 口径），
+        // Track C 只改缺省值/配置，不动 provider 代码。
+        &self.id
     }
 
     fn version(&self) -> &str {
@@ -288,6 +298,21 @@ mod tests {
     /// reference from the same op name. The count is the tripwire: listing an op
     /// here without teaching the harness to reject unknown ops fails the build.
     #[test]
+    fn wire_id_is_injected_by_vendor_config() {
+        // W40：provider id 由 vendor 配置注入，缺省保持 Q9 Phase 1 的 RUNTIME_EP。
+        let default = Llvm::new(LlvmConfig::new("gcc")).unwrap();
+        assert_eq!(default.id(), DEFAULT_RUNTIME_ID);
+        assert_eq!(default.id(), rvbench_worker_cli::contract::RUNTIME_EP);
+
+        let injected = Llvm::new(LlvmConfig {
+            id: Some("llvm".into()),
+            ..LlvmConfig::new("gcc")
+        })
+        .unwrap();
+        assert_eq!(injected.id(), "llvm");
+    }
+
+    #[test]
     fn the_op_table_matches_the_c_harness() {
         let harness = include_str!("../../adapters/native.c");
         assert!(
@@ -310,14 +335,14 @@ mod tests {
     #[test]
     fn configuration_may_narrow_but_never_widen_the_dispatch_set() {
         let narrowed = LlvmConfig {
-            cc: "gcc".into(),
             ops: Some(vec!["add".into()]),
+            ..LlvmConfig::new("gcc")
         };
         assert_eq!(Llvm::new(narrowed).unwrap().ops, ["add"]);
 
         let widened = LlvmConfig {
-            cc: "gcc".into(),
             ops: Some(vec!["softmax".into()]),
+            ..LlvmConfig::new("gcc")
         };
         let error = Llvm::new(widened).err().unwrap().to_string();
         assert!(error.contains("not dispatched"), "{error}");
@@ -325,22 +350,14 @@ mod tests {
 
     #[test]
     fn an_unconfigured_installation_exposes_the_whole_harness() {
-        let llvm = Llvm::new(LlvmConfig {
-            cc: "gcc".into(),
-            ops: None,
-        })
-        .unwrap();
+        let llvm = Llvm::new(LlvmConfig::new("gcc")).unwrap();
         assert_eq!(llvm.ops, HARNESS_OPS);
     }
 
     #[test]
     fn the_wire_id_still_comes_from_the_legacy_constant() {
         // Q9：代码内命名改成 llvm，wire id 暂时仍是 contract 的 RUNTIME_EP。
-        let llvm = Llvm::new(LlvmConfig {
-            cc: "gcc".into(),
-            ops: None,
-        })
-        .unwrap();
+        let llvm = Llvm::new(LlvmConfig::new("gcc")).unwrap();
         assert_eq!(llvm.id(), rvbench_worker_cli::contract::RUNTIME_EP);
         assert_eq!(llvm.implementation(), Some(KernelImplementation::NativeC));
     }

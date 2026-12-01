@@ -77,6 +77,31 @@ pub struct LlvmConfig {
     /// 可选：收窄 harness 能派发的 op 集（只能比 `adapters/native.c` 少，不能多）。
     #[serde(default)]
     pub ops: Option<Vec<String>>,
+    /// wire runtime id。PLAN v3 §7.6 / W40：共享 provider 的 id 由 vendor 配置注入，
+    /// 不再从 contract 常量硬取（为 Track C 的 `llvm` 一次切换铺路）。
+    ///
+    /// 缺省 = contract 的历史值 `RUNTIME_EP`（`spacemit-ep`），保证 Q9 的 Phase 1 口径不变；
+    /// Track C 之后缺省值改为 `llvm`。
+    #[serde(default)]
+    pub id: Option<String>,
+}
+
+impl LlvmConfig {
+    /// 惯用构造器（单测/骨架用）：只给 cc，其余取默认。
+    pub fn new(cc: impl Into<String>) -> Self {
+        Self {
+            cc: cc.into(),
+            ops: None,
+            id: None,
+        }
+    }
+
+    /// effective wire runtime id。
+    pub fn runtime_id(&self) -> &str {
+        self.id
+            .as_deref()
+            .unwrap_or(crate::providers::llvm::DEFAULT_RUNTIME_ID)
+    }
 }
 
 /// Triton provider 配置骨架（旧 `TritonConfig`）。**本轮不实现 provider**。

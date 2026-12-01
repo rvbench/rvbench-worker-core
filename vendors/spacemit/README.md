@@ -16,32 +16,54 @@
 
 - 仓库：`rvbench-spacemit-worker`，基线 commit `cfeb982`（37 个 `#[test]`）
 - package / bin：`rvbench-worker`（单仓单芯片族）
-- 迁移映射见 PLAN v3 §6.3；旧仓在 Phase 3 切换完成后保留一个发布周期用于回滚，然后归档。
+- 迁移映射见 PLAN v3 §6.3；旧仓**不构建、不测试**（PLAN §18 R-2），仅作源码参考。
 - **不迁 git 历史**（PLAN v3 §15 Q2）；需要追溯时回到旧仓看 commit。
 
-## 当前状态（Phase 1 · W11）
+## 目录与模块
 
-K3 完整、K1 Legacy、K5 Planned 的 metal 与 llvm provider（旧 `spacemit-ep`）已落地；
-`triton` / `ruyi` 与 `main.rs` 装配尚未切换：
+```text
+Cargo.toml        # [[bin]] rvbench-worker-spacemit + [lib] + BSP features（chip-* / provider-* / hw-perf）
+build.rs          # feature 静态断言：至少一个 chip-*；host 上 provider-triton 给警告
+vendor.toml       # name/package/bin/chips/providers/...（xtask check 校验与 cargo metadata 一致）
+config.example.json
+src/main.rs       # ≤ 40 行：worker_cli::main::<SpacemitVendor>()
+src/lib.rs
+src/vendor.rs     # CHIPS + open() + providers() + SpacemitVendor（worker_cli::Vendor）
+src/config.rs     # SpacemitConfig = flatten(EngineConfig) + board + llvm/triton/ruyi
+src/metal.rs      # SpacemitMetal：CommandHost + Metal + Affinity + 通用 perf 采集
+src/chips/{mod,k1,k3,k5}.rs   # 每芯片一份 BoardProfile（五段 profile set）+ 采集计划
+src/providers/{mod,llvm}.rs   # 厂家 provider（llvm = 旧 spacemit-ep）
+adapters/native.c # llvm provider 的 C harness（从旧仓逐字节拷入，sha256 一致）
+```
 
-- `src/chips/{k1,k3,k5}.rs`：三芯片模块。K3 五段 `BoardProfile`（X100 0-7 / A100 8-15，`hw/1`，
-  14 个 perf 事件 + 5 个派生值，旧 `hw/perf.rs` 的事件表/派生公式原样迁入）；K1 单 context、
-  `cpus` 由配置、空 counters + `no_counter`（P6）；K5 只有 descriptor，不构造 profile。
-- `src/metal.rs`：`CommandHost` + `Metal` + `Affinity`（AI-thread 的 `bash -c` 脚本）+
-  通用 perf 采集机制（中位计数、CV、`budget_exhausted`、`unstable`、恒不可测单元）。
-- `src/vendor.rs`：`CHIPS` + `open()` + 三种显式错误（`ChipUnsupported` / `ChipNotCompiled` /
-  `WireBackendMissing`），**禁止回退 K3**。
-- `src/config.rs`：`SpacemitConfig`（`#[serde(flatten)]` EngineConfig + `board` + provider 块；
-  新格式 `board.chip`，旧 `board.backend` 归一）。`triton` / `ruyi` 只有类型骨架。
-- `src/providers/llvm.rs` + `src/providers/mod.rs`：LLVM native-C provider（旧 `runtime/ep.rs`）。
-  `HARNESS_OPS = ["add", "abs"]`；wire id 仍取 contract 的 `RUNTIME_EP`（Q9，Track C 再换）。
-  `adapters/native.c` 从旧仓逐字节拷入（sha256 一致）。
-- `src/vendor.rs` 的 `providers()`：按配置构建 provider；`triton` / `ruyi` 块配置了即显式报错
-  （W40 才实现），不静默忽略。
-- `Cargo.toml` / `build.rs`：BSP feature（`chip-*` / `provider-*` / `hw-perf`），至少一个
-  `chip-*` 否则构建失败；host 上启用 `provider-triton` 给警告（`RVBENCH_ALLOW_HOST=0` 静默）。
-- `config.example.json`：完整新格式（engine 段 + `board.chip = "spacemit-k3"` + `llvm` 块）。
-- `src/main.rs` 仍是骨架入口：`worker_cli::main::<Vendor>()` 装配在 W30 收薄。
+## 当前状态（Phase 1–3 完成）
+
+- **三芯片 profile**：K3 五段 `BoardProfile`（X100 0-7 / A100 8-15，`hw/1`，14 个 perf 事件 + 5 个派生值，
+  旧 `hw/perf.rs` 的事件表/派生公式原样迁入）；K1 单 context、`cpus` 由配置、空 counters + `no_counter`（P6）；
+  K5 只有 descriptor，不构造 profile、`open()` 直接 `ChipUnsupported`。
+- **Metal**：`CommandHost`（旧 command/child 语义：env 合并、cwd、timeout、last-stdout/stderr.log）+
+  `Metal`（capture）+ `Affinity`（AI-thread `bash -c` 脚本原样迁入）。三态 `board.ai_thread`：
+  未配置跟随 profile 声明，显式 `false` 强制关闭（host/CI 没有 `/proc/set_ai_thread`）。
+- **显式失败**：`ChipUnsupported` / `ChipNotCompiled` / `WireBackendMissing`，禁止回退 K3。
+- **provider**：`llvm`（旧 `spacemit-ep`）已实现，含旧 `EpConfig` 的 op 收窄校验与 3 个单测；
+  `triton` / `ruyi` 块配置了即显式报错（**不静默忽略**）。
+- **装配**：`main.rs` 是薄入口 `worker_cli::main::<SpacemitVendor>()`；配置走 `SpacemitConfig`
+  （`#[serde(flatten)] EngineConfig` + `board` + provider 块），新格式 `board.chip`，旧 `board.backend` 归一。
+
+## W40 · provider 边界（本轮结论）
+
+| 项 | 结论 |
+| --- | --- |
+| `WorkerBuilder` 只接 `Box<dyn RuntimeProvider>` | ✅ engine 通过 `Vec<Box<dyn RuntimeProvider>>` 注入，无任何具体 provider 类型（`cargo tree -p rvbench-worker-engine` 不含 provider 具体 crate，红线 3/12） |
+| 共享 provider 的 id 由 vendor 配置注入 | ✅ `llvm.id`（缺省 = contract 的 `RUNTIME_EP`，Q9 Phase 1 口径）；`Llvm::id()` 返回注入值，Track C 只改缺省值/配置，不动 provider 代码 |
+| `triton` 外置到 `rvbench-triton-runtime` | ⏸ **条件不满足**：该仓仍是空仓（无任何 commit），按 PLAN §10.2 处理为"**暂留厂家 + 记录**"，本轮不搬。配置写 `triton` 块 → 启动显式失败（见 `providers()`） |
+| `ruyi` 外置 | ⏸ 已外置到 `rvbench-ruyi-runtime`（私有仓）；本轮不接线，配置写 `ruyi` 块 → 启动显式失败 |
+| `llvm` 与 `adapters/native.c` 留厂家 | ✅ harness、编译参数与派发表都是厂家的；`adapters/native.c` sha256 与旧仓一致 |
+| 参考项 | 红线 2 的 `native.c` sha256 / `median_ms` 偏差按 PLAN §18 R-3 仅作参考观察（W95 实测 median 0.7530 ms vs 基线 0.7578 ms，−0.6%） |
+
+**为什么 triton 暂留厂家**：PLAN §10.2 把 "triton 外置" 的条件写成"有空仓首 commit 才做"；
+本轮 `git log` 该仓报 `your current branch 'main' does not have any commits yet`，条件不满足。
+把它搬到一个空仓会制造一个无法验证的依赖，比留在厂家更糟。
 
 ## 改动边界
 
