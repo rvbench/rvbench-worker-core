@@ -1,0 +1,13 @@
+schema = 1
+name = "zhihe"
+display_name = "Zhihe"
+package = "rvbench-worker-zhihe"
+bin = "rvbench-worker-zhihe"
+maintainers = ["zhihe-team"]
+upstream = "https://github.com/rvbench/rvbench-worker-core"
+default_chip = "zhihe-a210"
+chips = ["zhihe-a210"]
+providers = []
+target = "riscv64gc-unknown-linux-gnu.2.38"
+unit = "rvbench-worker@.service"
+artifacts = ["rvbench-worker-zhihe"]

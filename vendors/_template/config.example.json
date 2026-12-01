@@ -1,0 +1,19 @@
+{
+  "listen": "0.0.0.0:18802",
+  "url": "http://127.0.0.1:18802",
+  "worker_id": "local-example",
+  "board_id": "local-board-example",
+  "data_dir": "/home/c4y/.local/share/rvbench/worker-example",
+  "kinds": [
+    "func",
+    "correctness",
+    "performance"
+  ],
+  "delivery": "pull",
+  "manager": null,
+  "poll_interval_secs": 10,
+  "capacity": 1,
+  "board": {
+    "chip": "example-a"
+  }
+}

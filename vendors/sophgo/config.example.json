@@ -1,0 +1,19 @@
+{
+  "listen": "0.0.0.0:18802",
+  "url": "http://127.0.0.1:18802",
+  "worker_id": "local-sg2044",
+  "board_id": "local-board-sg2044",
+  "data_dir": "/home/c4y/.local/share/rvbench/worker-sg2044",
+  "kinds": [
+    "func",
+    "correctness",
+    "performance"
+  ],
+  "delivery": "pull",
+  "manager": null,
+  "poll_interval_secs": 10,
+  "capacity": 1,
+  "board": {
+    "chip": "sophgo-sg2044"
+  }
+}

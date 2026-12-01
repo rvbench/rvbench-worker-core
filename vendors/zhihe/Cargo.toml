@@ -1,0 +1,27 @@
+[package]
+name = "rvbench-worker-zhihe"
+version.workspace = true
+edition.workspace = true
+description = "Zhihe (知合) A210 worker skeleton: planned chip, explicit ChipUnsupported at startup"
+build = "build.rs"
+
+[[bin]]
+name = "rvbench-worker-zhihe"
+path = "src/main.rs"
+
+[lib]
+name = "rvbench_worker_zhihe"
+path = "src/lib.rs"
+
+# PLAN v3 §3：chip-* / provider-* 全部 additive（裁剪，不是选唯一芯片）。
+# 数组必须写在一行内（tools/xtask 的 TOML 子集逐行解析）。
+# provider-placeholder 是预留槽位：Q5 的 Planned 骨架没有 Provider，等确定软件栈后
+# 换成 provider-<stack>，并同步 build.rs 的 PROVIDERS 与 vendor.toml 的 providers。
+[features]
+default = ["chip-a210"]
+chip-a210 = []
+provider-placeholder = []
+
+# 红线 5：厂家只依赖 cli（build.rs 只用 std，不需要 [build-dependencies]）。
+[dependencies]
+rvbench-worker-cli = { path = "../../crates/worker-cli" }

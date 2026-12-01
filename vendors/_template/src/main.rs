@@ -1,4 +1,7 @@
-//! 厂家骨架入口。复制到 `vendors/<vendor>/` 后按 README 改名。
-fn main() {
-    rvbench_worker_cli::skeleton_main("example")
+//! 厂家入口：PLAN v3 §7.7 的薄 main（一行注入）。复制后只需改泛型参数。
+//!
+//! 装配（读配置 → 打开 Metal → 构造 provider → 起服务）全部在 `rvbench-worker-cli`；
+//! 这里只有厂家注入的三项：`CHIPS` / `open` / `providers`（见 `vendor::ExampleVendor`）。
+fn main() -> rvbench_worker_cli::anyhow::Result<()> {
+    rvbench_worker_cli::main::<rvbench_worker_template::vendor::ExampleVendor>()
 }

@@ -1,19 +1,40 @@
-# 厂家骨架。本目录由根 Cargo.toml 的 exclude 排除，不参与上游 workspace 编译，
-# 但可以单独验证：cargo check --manifest-path vendors/_template/Cargo.toml
+# 厂家骨架（PLAN v3 §4.4）。本目录由根 Cargo.toml 的 exclude 排除，不参与
+# workspace 编译，但 CI 单独验证：cargo check --manifest-path vendors/_template/Cargo.toml
 #
-# 复制为 vendors/<vendor>/ 之后：
-#   1. 改 package / bin 名为 rvbench-worker-<vendor>；
-#   2. 改 vendor.toml 的 name / display_name / package / bin / chips / default_chip；
-#   3. 不要去根 Cargo.toml 里加 member —— members 已用 vendors/* glob。
+# 新增一个厂家 = 复制本目录为 vendors/<vendor>/，然后改 **6 个文件**：
+#   1. Cargo.toml（本文件）：package / bin / lib 名字、description、features；
+#   2. build.rs：CHIPS / PROVIDERS / FEATURES 三张表（feature 名跟着改）；
+#   3. vendor.toml：name / display_name / package / bin / chips / default_chip / providers；
+#   4. src/main.rs：main::<ExampleVendor>() 的泛型参数；
+#   5. src/vendor.rs：VENDOR / CHIPS / open() / providers() / ExampleVendor 改名；
+#   6. src/chips/example.rs：每颗芯片一份 descriptor 常量；每颗可运行芯片再加
+#      **1 个 BoardProfile**（Planned 芯片没有 profile，Q5）。
+#
+# 其余文件（src/lib.rs、src/config.rs、src/metal.rs、src/providers/、config.example.json）
+# 是通用胶水：通常只改类型名，不改结构。目录细节见 docs/vendor-template.md。
 [package]
 name = "rvbench-worker-template"
 version = "0.1.0"
 edition = "2024"
-description = "Vendor skeleton: copy to vendors/<vendor>/ and rename"
+description = "Vendor skeleton: copy to vendors/<vendor>/ and rename (6 files, 3 functions, 1 BoardProfile)"
+build = "build.rs"
 
 [[bin]]
 name = "rvbench-worker-template"
 path = "src/main.rs"
 
+[lib]
+name = "rvbench_worker_template"
+path = "src/lib.rs"
+
+# 与 spacemit 同款（PLAN §3.2）：chip-* / provider-* 全部 additive（裁剪），不是"选唯一芯片"。
+# 数组必须写在一行内（tools/xtask 的 TOML 子集逐行解析）。
+[features]
+default = ["chip-example-a", "chip-example-b", "provider-example"]
+chip-example-a = []
+chip-example-b = []
+provider-example = []
+
+# 红线 5：厂家只依赖 cli（build.rs 只用 std，不需要 [build-dependencies]）。
 [dependencies]
 rvbench-worker-cli = { path = "../../crates/worker-cli" }

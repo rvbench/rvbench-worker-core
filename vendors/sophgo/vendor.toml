@@ -1,0 +1,13 @@
+schema = 1
+name = "sophgo"
+display_name = "Sophgo"
+package = "rvbench-worker-sophgo"
+bin = "rvbench-worker-sophgo"
+maintainers = ["sophgo-team"]
+upstream = "https://github.com/rvbench/rvbench-worker-core"
+default_chip = "sophgo-sg2044"
+chips = ["sophgo-sg2044"]
+providers = []
+target = "riscv64gc-unknown-linux-gnu.2.38"
+unit = "rvbench-worker@.service"
+artifacts = ["rvbench-worker-sophgo"]

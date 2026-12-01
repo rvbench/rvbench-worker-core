@@ -1,0 +1,19 @@
+{
+  "listen": "0.0.0.0:18802",
+  "url": "http://127.0.0.1:18802",
+  "worker_id": "local-a210",
+  "board_id": "local-board-a210",
+  "data_dir": "/home/c4y/.local/share/rvbench/worker-a210",
+  "kinds": [
+    "func",
+    "correctness",
+    "performance"
+  ],
+  "delivery": "pull",
+  "manager": null,
+  "poll_interval_secs": 10,
+  "capacity": 1,
+  "board": {
+    "chip": "zhihe-a210"
+  }
+}
