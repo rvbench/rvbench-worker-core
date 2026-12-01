@@ -1,0 +1,12 @@
+[package]
+name = "rvbench-runtime-interface"
+version.workspace = true
+edition.workspace = true
+description = "Runtime provider contract: Probe / Bench / Prepared / Registry / evidence helpers"
+
+[dependencies]
+anyhow = "1"
+serde_json = "1"
+sha2 = "0.10"
+rvbench-metal-interface = { path = "../metal-interface" }
+rvbench-worker-contract = { path = "../worker-contract" }

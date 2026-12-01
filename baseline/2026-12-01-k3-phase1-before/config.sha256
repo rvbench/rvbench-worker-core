@@ -1,0 +1,4 @@
+# raw config file hash from board, and the worker-computed canonical config hash
+# note: these differ by design; environment.config_sha256 is computed over the effective config
+ef580607a6c5f504fcb8bb0bc0780bb1be98b24ff98457ea593f58127e0f0857  config.json (raw file)
+e9de019c0a248f7080a700264daa2c3fc6555bce724bccac3a3800cefedaf1fd  environment.config_sha256 (worker-computed)

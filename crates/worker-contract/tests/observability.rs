@@ -1,4 +1,4 @@
-use rvbench_worker_core::*;
+use rvbench_worker_contract::*;
 use serde_json::json;
 
 #[test]

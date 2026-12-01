@@ -1,0 +1,13 @@
+schema = 1
+name = "_template"
+display_name = "Example Vendor"
+package = "rvbench-worker-template"
+bin = "rvbench-worker-template"
+maintainers = ["example-team"]
+upstream = "https://github.com/rvbench/rvbench-worker-core"
+default_chip = "example-a"
+chips = ["example-a", "example-b"]
+providers = []
+target = "riscv64gc-unknown-linux-gnu.2.38"
+unit = "rvbench-worker@.service"
+artifacts = ["rvbench-worker-template"]

@@ -1,0 +1,13 @@
+[package]
+name = "rvbench-worker-spacemit"
+version.workspace = true
+edition.workspace = true
+description = "SpacemiT (进迭) worker: Metal for K1/K3/K5, board profiles, ep provider"
+
+[[bin]]
+name = "rvbench-worker-spacemit"
+path = "src/main.rs"
+
+# 红线 5：厂家只依赖 cli（由它 re-export engine 与两个 interface）+ 自己的 provider crate。
+[dependencies]
+rvbench-worker-cli = { path = "../../crates/worker-cli" }

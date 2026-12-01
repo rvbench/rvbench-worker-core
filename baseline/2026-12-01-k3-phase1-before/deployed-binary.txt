@@ -1,0 +1,4 @@
+07c2df851fe27ef5585c7676d0f9883abb4b8d48ed7352bcd19885767a0a227b  /opt/rvbench-v2/rvbench-worker
+13195152 bytes, mtime 2026-11-23 03:59:22.610427482 +0800
+ActiveState=active
+ExecStart={ path=/opt/rvbench-v2/rvbench-worker ; argv[]=/opt/rvbench-v2/rvbench-worker --config /opt/rvbench-v2/config.json ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }

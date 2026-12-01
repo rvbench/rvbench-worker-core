@@ -1,0 +1,651 @@
+{
+ "board_id": "K3-1-32G",
+ "compilation": {
+  "artifacts": [
+   {
+    "path": "request.json",
+    "sha256": "ea391a6514cc1546a68845b5e64ae4ccd538321bbc936932450e38da2e6e24a9",
+    "size_bytes": 373
+   },
+   {
+    "path": "candidate.py",
+    "sha256": "61e8cfe4d5de82c76277a35fd78e43e7e69c4a75749c2e7cafaa61811dc476c9",
+    "size_bytes": 38
+   },
+   {
+    "path": "harness.py",
+    "sha256": "e538e2ce30085f105e04eb3a79828261bbc35b3116a5238179e5b818a5b06f4a",
+    "size_bytes": 4603
+   },
+   {
+    "path": "prepare.json",
+    "sha256": "b79b525066cea19e7fd8af5de5c9319daa31132ff085c5681ba57c27820146be",
+    "size_bytes": 354
+   },
+   {
+    "path": "implementation.py",
+    "sha256": "61e8cfe4d5de82c76277a35fd78e43e7e69c4a75749c2e7cafaa61811dc476c9",
+    "size_bytes": 38
+   },
+   {
+    "path": "triton-cache/LRSF5H3JARL6JEII52GGLPAO5BU3KXHY3COGT33BG45IDOEPDHTA/cpu_utils.cpython-314-riscv64-linux-gnu.so",
+    "sha256": "b2106ef908ff153796f6d6e22d5bd87c0079700e7c249e1f399c2c741b8464cd",
+    "size_bytes": 14960
+   },
+   {
+    "path": "compile-manifest.json",
+    "sha256": "1faf3fff880424697770d4201e8e447fb52f63586804f694f613e0df2cf6d30a",
+    "size_bytes": 948
+   }
+  ],
+  "details": {
+   "compiler": "torch/flag_gems-jit",
+   "environment": {
+    "ai_thread": true,
+    "architecture": "riscv64",
+    "compiler_flags": "torch/flag_gems-jit",
+    "components": {
+     "compiler": true,
+     "evaluator": [
+      "correctness",
+      "performance"
+     ]
+    },
+    "config_sha256": "e9de019c0a248f7080a700264daa2c3fc6555bce724bccac3a3800cefedaf1fd",
+    "default_implementation": "triton",
+    "dtypes": [
+     "float32",
+     "float16"
+    ],
+    "execution_cpus": null,
+    "flag_gems": "/home/rvbench/.pyenvs/rvbench/lib/python3.14/site-packages/flag_gems/__init__.py",
+    "host_kernel": "6.18.3-generic",
+    "hw_metrics": {
+     "clusters": [
+      {
+       "cpus": [
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15
+       ],
+       "id": "A100",
+       "kind": "efficiency"
+      },
+      {
+       "cpus": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7
+       ],
+       "id": "X100",
+       "kind": "performance"
+      }
+     ],
+     "enabled": true,
+     "per_runtime_samples": {},
+     "perf_version": "perf version 6.18.3.g7d17e358c660"
+    },
+    "implementations": {
+     "native-c": {
+      "compiler": "gcc (Bianbu 15.2.0-16ubuntu1bb5) 15.2.0",
+      "compiler_flags": "-O3 -fno-fast-math",
+      "dtypes": [
+       "float32"
+      ],
+      "ops": [
+       "add",
+       "abs"
+      ],
+      "probe_compilation": {
+       "artifacts": [
+        {
+         "path": "request.json",
+         "sha256": "94b609a648206b3db19ccfee0014f60f578302d863a143bcdd8339fc68b905d9",
+         "size_bytes": 240
+        },
+        {
+         "path": "candidate.c",
+         "sha256": "2cf5e00fabb302f25bea123f9396514d5fc724c2fcc7f78633caf8dce30b0fe7",
+         "size_bytes": 98
+        },
+        {
+         "path": "harness.c",
+         "sha256": "2755996c106c961837e1fa37258099d692e5fab7f4de6a7010ec07c86ed1fef4",
+         "size_bytes": 2052
+        },
+        {
+         "path": "candidate",
+         "sha256": "06f7075be569353a406fe99ee6c51ad7b573c01dd5b604a1d04c4c1579710daa",
+         "size_bytes": 14024
+        },
+        {
+         "path": "compile-manifest.json",
+         "sha256": "af6b53891da09190186976181f915e4218892d17187bfe7dac0ba1f1c89bc611",
+         "size_bytes": 561
+        }
+       ],
+       "details": {
+        "compiler": "native-c",
+        "implementation": "native-c",
+        "request_sha256": "d34d721769d4707423b0ae3bcc27dae748f5eb5445c1c70a1ba2a67765589592",
+        "smoke_invocation": true,
+        "source_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
+       },
+       "status": "passed"
+      },
+      "ready": true
+     },
+     "triton": {
+      "compiler_flags": "torch/flag_gems-jit",
+      "dtypes": [
+       "float32",
+       "float16"
+      ],
+      "flag_gems": "/home/rvbench/.pyenvs/rvbench/lib/python3.14/site-packages/flag_gems/__init__.py",
+      "ops": [
+       "add",
+       "sub",
+       "mul",
+       "div",
+       "abs",
+       "exp",
+       "relu",
+       "sum",
+       "softmax",
+       "mm",
+       "mv",
+       "aminmax",
+       "topk",
+       "conv2d"
+      ],
+      "ops_present": [
+       "add",
+       "sub",
+       "mul",
+       "abs",
+       "exp",
+       "relu",
+       "sum",
+       "softmax",
+       "mm",
+       "mv",
+       "aminmax",
+       "topk",
+       "conv2d"
+      ],
+      "present": [
+       "add",
+       "sub",
+       "mul",
+       "abs",
+       "exp",
+       "relu",
+       "sum",
+       "softmax",
+       "mm",
+       "mv",
+       "aminmax",
+       "topk",
+       "conv2d"
+      ],
+      "probe_compilation": {
+       "artifacts": [
+        {
+         "path": "request.json",
+         "sha256": "6e329c8c9c6a412a8a8d75e8f10be870d166449c2e848056958e3f95eed4c85d",
+         "size_bytes": 242
+        },
+        {
+         "path": "harness.py",
+         "sha256": "e538e2ce30085f105e04eb3a79828261bbc35b3116a5238179e5b818a5b06f4a",
+         "size_bytes": 4603
+        },
+        {
+         "path": "prepare.json",
+         "sha256": "4866bfcecbd93b0601d56e322836e8ee8ca905020236b8d8987e8b41f23ad4c4",
+         "size_bytes": 344
+        },
+        {
+         "path": "implementation.py",
+         "sha256": "fb8c3c3b146e209e8ec330a18e4fbe83fa345fed94f659dfa294e4f287dc2bb9",
+         "size_bytes": 4786
+        },
+        {
+         "path": "triton-cache/LRSF5H3JARL6JEII52GGLPAO5BU3KXHY3COGT33BG45IDOEPDHTA/cpu_utils.cpython-314-riscv64-linux-gnu.so",
+         "sha256": "b2106ef908ff153796f6d6e22d5bd87c0079700e7c249e1f399c2c741b8464cd",
+         "size_bytes": 14960
+        },
+        {
+         "path": "triton-cache/G252F6UWADQNRNBVAQTZBQSUR4/main.cxx",
+         "sha256": "2191d56cbcac49f692d216c68f5141850dc17e1f8acada30a55eb9265a07c9f6",
+         "size_bytes": 5946
+        },
+        {
+         "path": "triton-cache/G252F6UWADQNRNBVAQTZBQSUR4/__spine_triton_kernel_launcher.so",
+         "sha256": "21a62da0b94d070f2deb5d0b6c9fba3b9685d88a7c682e5327eb034fb9c426e6",
+         "size_bytes": 30552
+        },
+        {
+         "path": "triton-cache/23SYVP3E5W6XDWKKSGG4JYSKEQEI4J2Y33662JX4BAKYO5Y4RUQA/__grp__add_func_kernel_rank_1.json",
+         "sha256": "65801493c2562e672eca1e18359a8fea1b3b76b6328ce040a61a7c024a127c84",
+         "size_bytes": 1317
+        },
+        {
+         "path": "triton-cache/23SYVP3E5W6XDWKKSGG4JYSKEQEI4J2Y33662JX4BAKYO5Y4RUQA/add_func_kernel_rank_1.json",
+         "sha256": "18be8f37d49f5aa5a830d5b2fc56813b8b1a431204b7ecfb7c3db29cb93a6b4e",
+         "size_bytes": 620
+        },
+        {
+         "path": "triton-cache/23SYVP3E5W6XDWKKSGG4JYSKEQEI4J2Y33662JX4BAKYO5Y4RUQA/add_func_kernel_rank_1.linalgdir",
+         "sha256": "ed1b9959f75ae1e0766e09e801858fe6adcea14f1704227bbad96607c36eb6ec",
+         "size_bytes": 5057
+        },
+        {
+         "path": "triton-cache/23SYVP3E5W6XDWKKSGG4JYSKEQEI4J2Y33662JX4BAKYO5Y4RUQA/add_func_kernel_rank_1.ttir",
+         "sha256": "3c8212ff709500e5ddbee6844a6a6f246d54c933537224c4a0ee9a01bc9766a2",
+         "size_bytes": 7287
+        },
+        {
+         "path": "triton-cache/23SYVP3E5W6XDWKKSGG4JYSKEQEI4J2Y33662JX4BAKYO5Y4RUQA/add_func_kernel_rank_1.so",
+         "sha256": "606f8c66c16307d9033fbbd50160dda473e3ceb69f79b3a5a6ca7d5daf3742e5",
+         "size_bytes": 9272
+        },
+        {
+         "path": "triton-cache/23SYVP3E5W6XDWKKSGG4JYSKEQEI4J2Y33662JX4BAKYO5Y4RUQA/add_func_kernel_rank_1.source",
+         "sha256": "6ee45a181639ee234e7842d8b02bff9e239642fb919b23cda56728423d9890d4",
+         "size_bytes": 8088
+        },
+        {
+         "path": "triton-cache/23SYVP3E5W6XDWKKSGG4JYSKEQEI4J2Y33662JX4BAKYO5Y4RUQA/add_func_kernel_rank_1.llir",
+         "sha256": "72dc66a83b7e49fc73cdc9d2ac7d485993579f17833c7395af5296655142f5cd",
+         "size_bytes": 9399
+        },
+        {
+         "path": "compile-manifest.json",
+         "sha256": "3838d61123f3b1f6c5210e542f45fd901f617826e6e11d16d206985f49639e91",
+         "size_bytes": 2764
+        }
+       ],
+       "details": {
+        "compiler": "torch/flag_gems-jit",
+        "implementation": "triton",
+        "request_sha256": "6e9e1816a830d6afa10f42d7ac2e84796c052242346a685feb61924ad2f0a0c9",
+        "smoke_invocation": true,
+        "source_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b",
+        "timing_profile": "call.median.exclude_prep.v1"
+       },
+       "status": "passed"
+      },
+      "ready": true,
+      "timing_profile": "call.median.exclude_prep.v1",
+      "torch": "2.9.1+debian",
+      "triton": "3.6.0"
+     }
+    },
+    "ops": [
+     "add",
+     "sub",
+     "mul",
+     "div",
+     "abs",
+     "exp",
+     "relu",
+     "sum",
+     "softmax",
+     "mm",
+     "mv",
+     "aminmax",
+     "topk",
+     "conv2d"
+    ],
+    "ops_present": [
+     "add",
+     "sub",
+     "mul",
+     "abs",
+     "exp",
+     "relu",
+     "sum",
+     "softmax",
+     "mm",
+     "mv",
+     "aminmax",
+     "topk",
+     "conv2d"
+    ],
+    "present": [
+     "add",
+     "sub",
+     "mul",
+     "abs",
+     "exp",
+     "relu",
+     "sum",
+     "softmax",
+     "mm",
+     "mv",
+     "aminmax",
+     "topk",
+     "conv2d"
+    ],
+    "probe_compilation": {
+     "artifacts": [
+      {
+       "path": "request.json",
+       "sha256": "6e329c8c9c6a412a8a8d75e8f10be870d166449c2e848056958e3f95eed4c85d",
+       "size_bytes": 242
+      },
+      {
+       "path": "harness.py",
+       "sha256": "e538e2ce30085f105e04eb3a79828261bbc35b3116a5238179e5b818a5b06f4a",
+       "size_bytes": 4603
+      },
+      {
+       "path": "prepare.json",
+       "sha256": "4866bfcecbd93b0601d56e322836e8ee8ca905020236b8d8987e8b41f23ad4c4",
+       "size_bytes": 344
+      },
+      {
+       "path": "implementation.py",
+       "sha256": "fb8c3c3b146e209e8ec330a18e4fbe83fa345fed94f659dfa294e4f287dc2bb9",
+       "size_bytes": 4786
+      },
+      {
+       "path": "triton-cache/LRSF5H3JARL6JEII52GGLPAO5BU3KXHY3COGT33BG45IDOEPDHTA/cpu_utils.cpython-314-riscv64-linux-gnu.so",
+       "sha256": "b2106ef908ff153796f6d6e22d5bd87c0079700e7c249e1f399c2c741b8464cd",
+       "size_bytes": 14960
+      },
+      {
+       "path": "triton-cache/G252F6UWADQNRNBVAQTZBQSUR4/main.cxx",
+       "sha256": "2191d56cbcac49f692d216c68f5141850dc17e1f8acada30a55eb9265a07c9f6",
+       "size_bytes": 5946
+      },
+      {
+       "path": "triton-cache/G252F6UWADQNRNBVAQTZBQSUR4/__spine_triton_kernel_launcher.so",
+       "sha256": "21a62da0b94d070f2deb5d0b6c9fba3b9685d88a7c682e5327eb034fb9c426e6",
+       "size_bytes": 30552
+      },
+      {
+       "path": "triton-cache/23SYVP3E5W6XDWKKSGG4JYSKEQEI4J2Y33662JX4BAKYO5Y4RUQA/__grp__add_func_kernel_rank_1.json",
+       "sha256": "65801493c2562e672eca1e18359a8fea1b3b76b6328ce040a61a7c024a127c84",
+       "size_bytes": 1317
+      },
+      {
+       "path": "triton-cache/23SYVP3E5W6XDWKKSGG4JYSKEQEI4J2Y33662JX4BAKYO5Y4RUQA/add_func_kernel_rank_1.json",
+       "sha256": "18be8f37d49f5aa5a830d5b2fc56813b8b1a431204b7ecfb7c3db29cb93a6b4e",
+       "size_bytes": 620
+      },
+      {
+       "path": "triton-cache/23SYVP3E5W6XDWKKSGG4JYSKEQEI4J2Y33662JX4BAKYO5Y4RUQA/add_func_kernel_rank_1.linalgdir",
+       "sha256": "ed1b9959f75ae1e0766e09e801858fe6adcea14f1704227bbad96607c36eb6ec",
+       "size_bytes": 5057
+      },
+      {
+       "path": "triton-cache/23SYVP3E5W6XDWKKSGG4JYSKEQEI4J2Y33662JX4BAKYO5Y4RUQA/add_func_kernel_rank_1.ttir",
+       "sha256": "3c8212ff709500e5ddbee6844a6a6f246d54c933537224c4a0ee9a01bc9766a2",
+       "size_bytes": 7287
+      },
+      {
+       "path": "triton-cache/23SYVP3E5W6XDWKKSGG4JYSKEQEI4J2Y33662JX4BAKYO5Y4RUQA/add_func_kernel_rank_1.so",
+       "sha256": "606f8c66c16307d9033fbbd50160dda473e3ceb69f79b3a5a6ca7d5daf3742e5",
+       "size_bytes": 9272
+      },
+      {
+       "path": "triton-cache/23SYVP3E5W6XDWKKSGG4JYSKEQEI4J2Y33662JX4BAKYO5Y4RUQA/add_func_kernel_rank_1.source",
+       "sha256": "6ee45a181639ee234e7842d8b02bff9e239642fb919b23cda56728423d9890d4",
+       "size_bytes": 8088
+      },
+      {
+       "path": "triton-cache/23SYVP3E5W6XDWKKSGG4JYSKEQEI4J2Y33662JX4BAKYO5Y4RUQA/add_func_kernel_rank_1.llir",
+       "sha256": "72dc66a83b7e49fc73cdc9d2ac7d485993579f17833c7395af5296655142f5cd",
+       "size_bytes": 9399
+      },
+      {
+       "path": "compile-manifest.json",
+       "sha256": "3838d61123f3b1f6c5210e542f45fd901f617826e6e11d16d206985f49639e91",
+       "size_bytes": 2764
+      }
+     ],
+     "details": {
+      "compiler": "torch/flag_gems-jit",
+      "implementation": "triton",
+      "request_sha256": "6e9e1816a830d6afa10f42d7ac2e84796c052242346a685feb61924ad2f0a0c9",
+      "smoke_invocation": true,
+      "source_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b",
+      "timing_profile": "call.median.exclude_prep.v1"
+     },
+     "status": "passed"
+    },
+    "ready": true,
+    "runtimes": [
+     {
+      "default": false,
+      "dtypes": [
+       "float32"
+      ],
+      "entry": {
+       "abi": "c",
+       "symbol": "candidate"
+      },
+      "id": "spacemit-ep",
+      "limits": {
+       "max_source_bytes": 1048576
+      },
+      "ops": [
+       "add",
+       "abs"
+      ],
+      "ready": true,
+      "source_kinds": [
+       "c"
+      ],
+      "toolchain": {
+       "cc": "gcc"
+      },
+      "version": "0.2.0"
+     },
+     {
+      "default": true,
+      "dtypes": [
+       "float32",
+       "float16"
+      ],
+      "entry": {
+       "abi": "python",
+       "symbol": "candidate"
+      },
+      "evidence": {
+       "at": "1795378369",
+       "probe_sha256": "e25b48c80240fdb0a598ddf7ec3d666d535c90757d9cf5e578007c5c7a0fd8ea",
+       "unavailable_ops": [
+        {
+         "dtypes": [
+          "float32",
+          "float16"
+         ],
+         "op": "div",
+         "reason": "not exported by the installed flag_gems"
+        }
+       ]
+      },
+      "id": "spacemit-triton",
+      "isolation": {
+       "cache": "per_job",
+       "mode": "venv"
+      },
+      "limits": {
+       "max_source_bytes": 1048576
+      },
+      "ops": [
+       "add",
+       "sub",
+       "mul",
+       "div",
+       "abs",
+       "exp",
+       "relu",
+       "sum",
+       "softmax",
+       "mm",
+       "mv",
+       "aminmax",
+       "topk",
+       "conv2d"
+      ],
+      "ready": true,
+      "source_kinds": [
+       "python"
+      ],
+      "timing_profile": "call.median.exclude_prep.v1",
+      "toolchain": {
+       "flag_gems": "/home/rvbench/.pyenvs/rvbench/lib/python3.14/site-packages/flag_gems/__init__.py",
+       "python": "/home/rvbench/.pyenvs/rvbench/bin/python",
+       "torch": "2.9.1+debian",
+       "triton": "3.6.0"
+      },
+      "version": "0.3.1"
+     },
+     {
+      "default": false,
+      "dtypes": [
+       "float32",
+       "float16"
+      ],
+      "entry": {
+       "abi": "python",
+       "symbol": "candidate"
+      },
+      "evidence": {
+       "at": "2026-11-22T20:13:45.592376086+00:00",
+       "probe_sha256": "e6d3eb7a7f3ff8097f845151d845aef620f6084331e658c72c849c6d0ee5d94b"
+      },
+      "id": "ruyiai-sdk",
+      "isolation": {
+       "cache": "per_job",
+       "mode": "venv"
+      },
+      "limits": {
+       "max_source_bytes": 1048576
+      },
+      "ops": [
+       "add",
+       "mm"
+      ],
+      "ready": true,
+      "source_kinds": [
+       "python"
+      ],
+      "timing_profile": "call.median.exclude_prep.v1",
+      "toolchain": {
+       "python": "/opt/ruyi/venvs/triton/bin/python",
+       "python_version": "3.14.4",
+       "torch": "2.9.1+debian",
+       "venv": "/opt/ruyi/venvs/triton"
+      },
+      "version": "0.2.0"
+     }
+    ],
+    "timing_profile": "call.median.exclude_prep.v1",
+    "torch": "2.9.1+debian",
+    "triton": "3.6.0"
+   },
+   "implementation": "triton",
+   "request_sha256": "47c1304356799cb36a245b879f1c002b70edc1ca9a955df0dc96de397224706e",
+   "smoke_invocation": true,
+   "source_sha256": "7c6bfcf1498b5a4b8ab86de3d7e45f6612395d44f6f95b1125a2b876fcedf4c1",
+   "timing_profile": "call.median.exclude_prep.v1"
+  },
+  "status": "passed"
+ },
+ "evaluation": {
+  "artifacts": [
+   {
+    "path": "evaluation.json",
+    "sha256": "24baa2115bf03cfa791b65e04188db8ac427f56135196c82d51dd7c2964e2d06",
+    "size_bytes": 684
+   }
+  ],
+  "details": {
+   "atol": 0.005,
+   "clock": "perf_counter_ns",
+   "compilation_excluded": true,
+   "correct": true,
+   "hardware_reason": "hardware not collected: perf exited 1: taskset: 设置 pid 2730571 的亲和力失败: 无效的参数\n",
+   "max_abs_error": 0.0,
+   "median_ms": 17.196146499999998,
+   "reference": "pytorch-native",
+   "reference_median_ms": 16.867706499999997,
+   "reference_samples_ms": [
+    16.912808,
+    16.100186,
+    15.879241,
+    17.08609,
+    17.100048,
+    16.51358,
+    16.822605,
+    18.342604,
+    16.809855,
+    17.005678
+   ],
+   "repetitions": 10,
+   "rtol": 0.005,
+   "samples_ms": [
+    16.42946,
+    16.175849,
+    17.471735,
+    17.641185,
+    16.719694,
+    16.118852,
+    17.923752,
+    17.390448,
+    17.001845,
+    17.550231
+   ],
+   "scope": "submitted-case",
+   "seed": 42,
+   "warmup": 3
+  },
+  "status": "passed"
+ },
+ "finished_at": "2026-12-01T02:50:06.744984912+00:00",
+ "instance_id": "ea75a14d-4067-4c9f-92ec-66af5c144641",
+ "job_id": "3348fd4b-ad26-4cce-a59d-8ec258388a76",
+ "logs": "/home/rvbench/.pyenvs/rvbench/lib/python3.14/site-packages/flag_gems/utils/device_info.py:46: UserWarning: [device_info] Failed to get device properties for device_id=0, fallback to None.\n  warnings.warn(\n/home/rvbench/.pyenvs/rvbench/lib/python3.14/site-packages/flag_gems/utils/device_info.py:65: UserWarning: [device_info] Failed to get device capability for device_id=0 using torch_device_fn, fallback to (0, 0).\n  warnings.warn(\n",
+ "phase_timings_seconds": {
+  "compiler": 35.407902783,
+  "evaluator": 35.064575663,
+  "queue_wait": 0.11100006103515625
+ },
+ "request": {
+  "backend": "k3",
+  "client_request_id": "k3-baseline-add-perf-triton-20261201-1",
+  "dtype": "float32",
+  "kind": "performance",
+  "op": "add",
+  "repetitions": 10,
+  "runtime": "spacemit-triton",
+  "seed": 42,
+  "shape": [
+   1024,
+   1024
+  ],
+  "source": "def candidate(a, b):\n    return a + b\n",
+  "source_kind": "python",
+  "timeout_secs": 300,
+  "warmup": 3
+ },
+ "started_at": "2026-12-01T02:48:56.246952479+00:00",
+ "state": "done",
+ "submitted_at": "2026-12-01T02:48:56.135147232+00:00",
+ "worker_id": "rvbench-worker-k3-1"
+}

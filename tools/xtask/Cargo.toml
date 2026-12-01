@@ -1,0 +1,10 @@
+[package]
+name = "xtask"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Development-time checks for the rvbench worker workspace (vendors/ manifests)"
+
+[[bin]]
+name = "xtask"
+path = "src/main.rs"

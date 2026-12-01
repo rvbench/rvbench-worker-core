@@ -1,0 +1,9 @@
+[package]
+name = "rvbench-worker-webui"
+version.workspace = true
+edition.workspace = true
+description = "Static console UI (/ui) shared by worker and manager; no data access"
+exclude = ["webui/design/**"]
+
+[dependencies]
+axum = "0.8"

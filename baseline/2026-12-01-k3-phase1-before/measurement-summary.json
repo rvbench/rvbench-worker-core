@@ -1,0 +1,167 @@
+[
+ {
+  "client_request_id": "k3-baseline-add-perf-ep-20261201-1",
+  "correct": true,
+  "env_digest_probe_stripped": "bdd4ede511c7d9707ed59431c204702e319781abc24f8b365c23f4096f7f98af",
+  "hardware_reason": "hardware not collected: perf exited 1: taskset: 设置 pid 2731068 的亲和力失败: 无效的参数\n",
+  "harness_sha256": "2755996c106c961837e1fa37258099d692e5fab7f4de6a7010ec07c86ed1fef4",
+  "implementation": "native-c",
+  "job_id": "5f15f919-6125-4476-9b80-a2e5e852a220",
+  "median_ms": null,
+  "median_ms_computed": 0.750229,
+  "phase_timings_seconds": {
+   "compiler": 0.900123801,
+   "evaluator": 0.114697172,
+   "queue_wait": 0.04699993133544922
+  },
+  "reference_median_ms": null,
+  "request_sha256": "a00cbf172d2b6b59e792cfe1248011832b188cf4bb28986f3110018d11cd065c",
+  "runtime": "spacemit-ep",
+  "samples_ms": [
+   0.754957914,
+   0.753250003,
+   0.791539073,
+   0.749875069,
+   0.747166991,
+   0.743417025,
+   0.742458105,
+   0.777248979,
+   0.750582933,
+   0.744958997
+  ],
+  "source_sha256": "e9ddca3ccb1c2cefbb820f98bba19cfae99c6369d28fdf4b531687074df9bcce",
+  "state": "done"
+ },
+ {
+  "client_request_id": "k3-baseline-add-perf-ep-20261201-2",
+  "correct": true,
+  "env_digest_probe_stripped": "bdd4ede511c7d9707ed59431c204702e319781abc24f8b365c23f4096f7f98af",
+  "hardware_reason": "hardware not collected: perf exited 1: taskset: 设置 pid 2731245 的亲和力失败: 无效的参数\n",
+  "harness_sha256": "2755996c106c961837e1fa37258099d692e5fab7f4de6a7010ec07c86ed1fef4",
+  "implementation": "native-c",
+  "job_id": "f9da4816-ebbc-4934-8ee1-48e49ef6cde3",
+  "median_ms": null,
+  "median_ms_computed": 0.758854,
+  "phase_timings_seconds": {
+   "compiler": 0.901337939,
+   "evaluator": 0.11494283,
+   "queue_wait": 0.14499998092651367
+  },
+  "reference_median_ms": null,
+  "request_sha256": "98f1a2d87750522eaa2fcf470803677b9d8bc3633d2f7a981bd41fe0df8abc47",
+  "runtime": "spacemit-ep",
+  "samples_ms": [
+   0.757040977,
+   0.758041978,
+   0.756832957,
+   0.795205951,
+   0.759665966,
+   0.756124973,
+   0.765082955,
+   0.766208053,
+   0.779123068,
+   0.754958034
+  ],
+  "source_sha256": "e9ddca3ccb1c2cefbb820f98bba19cfae99c6369d28fdf4b531687074df9bcce",
+  "state": "done"
+ },
+ {
+  "client_request_id": "k3-baseline-add-perf-ep-20261201-3",
+  "correct": true,
+  "env_digest_probe_stripped": "bdd4ede511c7d9707ed59431c204702e319781abc24f8b365c23f4096f7f98af",
+  "hardware_reason": "hardware not collected: perf exited 1: taskset: 设置 pid 2732045 的亲和力失败: 无效的参数\n",
+  "harness_sha256": "2755996c106c961837e1fa37258099d692e5fab7f4de6a7010ec07c86ed1fef4",
+  "implementation": "native-c",
+  "job_id": "85f04f7b-c8c9-4f0e-9648-e838779ef0f0",
+  "median_ms": null,
+  "median_ms_computed": 0.757813,
+  "phase_timings_seconds": {
+   "compiler": 0.901152383,
+   "evaluator": 0.115500447,
+   "queue_wait": 0.18200016021728516
+  },
+  "reference_median_ms": null,
+  "request_sha256": "7abf3889c1969ec89684331e9d6a99f1c04f4cac2c7dd91ba60763f2f1b1097b",
+  "runtime": "spacemit-ep",
+  "samples_ms": [
+   0.761332989,
+   0.760125041,
+   0.795164108,
+   0.757375002,
+   0.757417083,
+   0.754292011,
+   0.75595808,
+   0.785957098,
+   0.75720799,
+   0.758208036
+  ],
+  "source_sha256": "e9ddca3ccb1c2cefbb820f98bba19cfae99c6369d28fdf4b531687074df9bcce",
+  "state": "done"
+ },
+ {
+  "client_request_id": "k3-baseline-add-perf-triton-20261201-1",
+  "correct": true,
+  "env_digest_probe_stripped": "bdd4ede511c7d9707ed59431c204702e319781abc24f8b365c23f4096f7f98af",
+  "hardware_reason": "hardware not collected: perf exited 1: taskset: 设置 pid 2730571 的亲和力失败: 无效的参数\n",
+  "harness_sha256": "e538e2ce30085f105e04eb3a79828261bbc35b3116a5238179e5b818a5b06f4a",
+  "implementation": "triton",
+  "job_id": "3348fd4b-ad26-4cce-a59d-8ec258388a76",
+  "median_ms": 17.196146499999998,
+  "median_ms_computed": 17.196146,
+  "phase_timings_seconds": {
+   "compiler": 35.407902783,
+   "evaluator": 35.064575663,
+   "queue_wait": 0.11100006103515625
+  },
+  "reference_median_ms": 16.867706499999997,
+  "request_sha256": "47c1304356799cb36a245b879f1c002b70edc1ca9a955df0dc96de397224706e",
+  "runtime": "spacemit-triton",
+  "samples_ms": [
+   16.42946,
+   16.175849,
+   17.471735,
+   17.641185,
+   16.719694,
+   16.118852,
+   17.923752,
+   17.390448,
+   17.001845,
+   17.550231
+  ],
+  "source_sha256": "7c6bfcf1498b5a4b8ab86de3d7e45f6612395d44f6f95b1125a2b876fcedf4c1",
+  "state": "done"
+ },
+ {
+  "client_request_id": "k3-baseline-add-perf-triton-20261201-2",
+  "correct": true,
+  "env_digest_probe_stripped": "bdd4ede511c7d9707ed59431c204702e319781abc24f8b365c23f4096f7f98af",
+  "hardware_reason": "hardware not collected: perf exited 1: taskset: 设置 pid 2732017 的亲和力失败: 无效的参数\n",
+  "harness_sha256": "e538e2ce30085f105e04eb3a79828261bbc35b3116a5238179e5b818a5b06f4a",
+  "implementation": "triton",
+  "job_id": "2d7c593b-79dc-4e5f-9925-06f1fc4d7746",
+  "median_ms": 16.094901999999998,
+  "median_ms_computed": 16.094902,
+  "phase_timings_seconds": {
+   "compiler": 36.02165749,
+   "evaluator": 34.973532375,
+   "queue_wait": 0.15000009536743164
+  },
+  "reference_median_ms": 16.083840000000002,
+  "request_sha256": "f23e41c582fae41795e083a1654cae77f92426a0dc7bd7cf88c1b59650d0fc55",
+  "runtime": "spacemit-triton",
+  "samples_ms": [
+   15.845207,
+   15.69184,
+   15.911412,
+   15.906995,
+   16.335805,
+   17.708979,
+   16.145899,
+   16.043905,
+   16.474089,
+   16.474839
+  ],
+  "source_sha256": "7c6bfcf1498b5a4b8ab86de3d7e45f6612395d44f6f95b1125a2b876fcedf4c1",
+  "state": "done"
+ }
+]

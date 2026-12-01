@@ -1,4 +1,8 @@
-//! Shared contract validation and transactional persistence. Wire types are generated.
+//! Shared wire contract: generated types, schema validation, canonical JSON, transactional
+//! persistence (`Store`) and the committed read projection used by consoles.
+//!
+//! 本 crate **不** 提供 UI 资源；`CONSOLE_HTML` 已移到 `rvbench-worker-webui`
+//! （PLAN v3 §6.1 红线 16：webui 不碰数据，contract 不依赖 webui）。
 #[path = "../generated/types.rs"]
 mod wire;
 use anyhow::{Result, ensure};
@@ -21,8 +25,6 @@ pub use json::{load_json, parse_json, spec_digest};
 pub const SPEC: &str = include_str!("../openapi.json");
 /// Minimal valid JobRequest used by manager / worker tests and tooling.
 pub const EXAMPLE_JOB: &str = include_str!("../examples/job.json");
-/// Self-contained four-tab console served by manager and worker at `/ui`.
-pub const CONSOLE_HTML: &str = include_str!("../webui/console.html");
 pub fn validate(name: &str, value: &Value) -> Result<()> {
     static VALIDATORS: OnceLock<std::collections::HashMap<String, jsonschema::Validator>> =
         OnceLock::new();
@@ -330,10 +332,10 @@ pub fn admit(worker: &WorkerRegistration, request: &JobRequest) -> Result<Placem
     if !declared.ready {
         return Err(RejectReason::RuntimeNotReady);
     }
-    if let Some(kind) = source_kind_of(request, Some(declared)) {
-        if !declared.source_kinds.contains(&kind) {
-            return Err(RejectReason::SourceKindUnsupported);
-        }
+    if let Some(kind) = source_kind_of(request, Some(declared))
+        && !declared.source_kinds.contains(&kind)
+    {
+        return Err(RejectReason::SourceKindUnsupported);
     }
     if !declared.ops.contains(&request.op) {
         return Err(RejectReason::OpUnsupported);

@@ -1,0 +1,15 @@
+# 代码归属。文件位置必须叫 CODEOWNERS（放在仓库根才生效）。
+#
+# 注意：handle 目前是**占位**，上线前要换成真实团队（PLAN v3 附录 B 未决项）。
+# 厂家团队不在这里加：fork 侧的评审人来自该厂家 vendor.toml 的 maintainers 字段，
+# 因为 CODEOWNERS 属于只读区（厂家不能改）。
+/crates/            @rvbench/core
+/tools/             @rvbench/core
+/ci/                @rvbench/core
+/.github/           @rvbench/core
+/Cargo.toml         @rvbench/core
+/Cargo.lock         @rvbench/core
+/CODEOWNERS         @rvbench/core
+/docs/              @rvbench/core
+/vendors/           @rvbench/core
+/vendors/spacemit/  @rvbench/core @spacemit-team

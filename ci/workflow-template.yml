@@ -1,0 +1,44 @@
+# 厂家 fork CI 模板。
+#
+# 用法（在厂家 fork 的 `.github/workflows/fork-ci.yml` 里）：
+#   1. 复制本文件到 `.github/workflows/fork-ci.yml`；
+#   2. 把 `VENDOR` 改成自己的厂家名；
+#   3. 在仓库 Secrets 里放一个只读上游的 token（`UPSTREAM_TOKEN`），否则拿不到 upstream 分支。
+#
+# 本文件位于 `ci/`（只读区），厂家不能改；复制出来的 `fork-*.yml` 属于厂家白名单。
+name: fork-ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  scope:
+    name: vendor scope
+    runs-on: ubuntu-latest
+    env:
+      VENDOR: spacemit
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: add upstream remote
+        run: |
+          git remote add upstream https://github.com/rvbench/rvbench-worker-core.git
+          git fetch --no-tags upstream main
+      - name: check scope
+        run: sh tools/check-vendor-scope.sh "$VENDOR"
+
+  checks:
+    name: checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace
+      - run: cargo run -p xtask -- check

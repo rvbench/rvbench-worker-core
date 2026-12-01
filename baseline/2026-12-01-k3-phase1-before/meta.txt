@@ -1,0 +1,12 @@
+snapshot      = 2026-12-01-k3-phase1-before
+captured_at   = 2026-12-01T10:47..10:53 +08:00
+operator      = AI agent (DSH), via SSH rvbench-c4y-worker-k3-32g
+board         = rvbench-worker-k3-1-32g / K3-1-32G / Bianbu 4.0.8 / kernel 6.18.3-generic / riscv64
+worker        = deployed old worker /opt/rvbench-v2/rvbench-worker (sha256 07c2df85..., 13,195,152 B, mtime 2026-11-23 03:59)
+worker_config = /opt/rvbench-v2/config.json (raw sha256 ef580607a6c5f504fcb8bb0bc0780bb1be98b24ff98457ea593f58127e0f0857)
+source_baseline = code_repo/rvbench-spacemit-worker @ cfeb982 (local checkout)
+case          = op=add dtype=float32 shape=[1024,1024] seed=42 warmup=3 repetitions=10
+runtimes      = spacemit-ep (native-c, C source) / spacemit-triton (python torch add)
+jobs          = 3 x ep perf + 2 x triton perf, all done & correct (see jobs/)
+counters      = NOT collected: perf exited 1 taskset EINVAL on A100 (8-15); recorded per job as hardware_reason
+phase0_note   = no pre-Phase-0 snapshot exists; this is the reference for Phase 1..N byte-level checks

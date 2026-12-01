@@ -1,0 +1,8 @@
+[package]
+name = "rvbench-metal-interface"
+version.workspace = true
+edition.workspace = true
+description = "Machine facts only: Metal / BoardProfile / ChipDescriptor / CommandHost. Wire-free by construction"
+
+[dependencies]
+anyhow = "1"

@@ -1,0 +1,16 @@
+[package]
+name = "rvbench-worker-engine"
+version.workspace = true
+edition.workspace = true
+description = "Vendor-neutral worker engine: config, pipeline, executor, control, http, flags, WorkerBuilder"
+
+[dependencies]
+anyhow = "1"
+axum = "0.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+rvbench-metal-interface = { path = "../metal-interface" }
+rvbench-runtime-interface = { path = "../runtime-interface" }
+rvbench-worker-contract = { path = "../worker-contract" }
+rvbench-worker-webui = { path = "../worker-webui" }

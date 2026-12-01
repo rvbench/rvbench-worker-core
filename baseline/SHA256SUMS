@@ -1,0 +1,21 @@
+# baseline/SHA256SUMS - 汇总清单（Phase 通过后追加）
+# generated 2026-12-01
+
+2026-12-01-k3-phase1-before/5087c722f7e1a01e70a552daa603275a18e9d09488601c67e3207c5438abd396  adapters.sha256
+2026-12-01-k3-phase1-before/8d5aa3e91070f9d2d0e3cb1913329a3505dfbbbb5e1e7fbd2c2bd22e839633db  board-meta.json
+2026-12-01-k3-phase1-before/1079b624961a0ba11dcf26a9a981e51b3162b2f39fea529523921d83c11462a8  capabilities.json
+2026-12-01-k3-phase1-before/ef580607a6c5f504fcb8bb0bc0780bb1be98b24ff98457ea593f58127e0f0857  config.json
+2026-12-01-k3-phase1-before/309d9accdbd4558afaf01ec5ca93ae19468b5cbcae1d033103a609c3c16e77d1  config.sha256
+2026-12-01-k3-phase1-before/c50606aabb912cad8f5cabb9f05b73a392d33dd7424309df8f880e147f00b5e4  deployed-binary.txt
+2026-12-01-k3-phase1-before/bda2c4fb6b900794ce6f01fd28f19ccea19647c5a5422902b875f43c410b461b  healthz.json
+2026-12-01-k3-phase1-before/f1137b675975ea5b7d662126657a55996fbf4142d1f9efcd0ca7d594567759d1  identity.txt
+2026-12-01-k3-phase1-before/0737823da512299e0ac41f61c3078c5d9a565b762d5b9c2cbfa4b5a78b07f688  jobs/k3-baseline-add-perf-ep-20261201-1.json
+2026-12-01-k3-phase1-before/e9b33bdc11dae3c2a3b1ab5ae27f3061e1fad7c75f80b0bf0ceb7309915b0a8e  jobs/k3-baseline-add-perf-ep-20261201-2.json
+2026-12-01-k3-phase1-before/1541028139702a0cdecc3eff910e758b537b06b86d5b296b56632372e583366f  jobs/k3-baseline-add-perf-ep-20261201-3.json
+2026-12-01-k3-phase1-before/2b71dc42f8481b72adb49bf9a3a0f0d5cc7d3a629c88ce5ef8b13a8e2f4c36bd  jobs/k3-baseline-add-perf-triton-20261201-1.json
+2026-12-01-k3-phase1-before/debb46eb99a2f38f7c28abf80aabb1575c584fd677742031f724864f41087555  jobs/k3-baseline-add-perf-triton-20261201-2.json
+2026-12-01-k3-phase1-before/2a82fc61606063fa73222e17ef82ef9e6684d9cd15c705ed258f00c5e3ddd698  measurement-summary.json
+2026-12-01-k3-phase1-before/95d661dc74149748d1d4b01f404ad0fdbc8d9b953124c334a63c7fb3793813ce  measurement.txt
+2026-12-01-k3-phase1-before/4b2bf900c474298cad7e6987df5d81964e92380149b1a0d6b373d86bf7201b49  meta.txt
+2026-12-01-k3-phase1-before/7018082407370d8d6e03d5b966ab74313c29253ad89a741d5d53c69ffb7d6161  metrics.txt
+2026-12-01-k3-phase1-before/79975fd840a4c6de5bc954b7c72190aaf6a5cf2b274fa20c996be6184b26b8dc  tests.txt

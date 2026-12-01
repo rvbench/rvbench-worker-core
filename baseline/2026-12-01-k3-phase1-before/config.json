@@ -1,0 +1,31 @@
+{
+  "listen": "0.0.0.0:18801",
+  "url": "http://rvbench-worker-k3-1-32g:18801",
+  "worker_id": "rvbench-worker-k3-1",
+  "board_id": "K3-1-32G",
+  "data_dir": "/opt/rvbench-v2/worker-data",
+  "kinds": ["func", "correctness", "performance"],
+  "delivery": "pull",
+  "manager": "http://rvbench-manager-hk-0:18800",
+  "poll_interval_secs": 10,
+  "backend": {
+    "backend": "k3",
+    "environment": {},
+    "cpus": null,
+    "ai_thread": true,
+    "ep": { "cc": "gcc" },
+    "triton": {
+      "python": "/home/rvbench/.pyenvs/rvbench/bin/python",
+      "version": "0.3.1",
+      "ops": ["add", "sub", "mul", "div", "abs", "exp", "relu", "sum", "softmax", "mm", "mv", "aminmax", "topk", "conv2d"]
+    },
+    "ruyi": {
+      "python": "/opt/ruyi/venvs/triton/bin/python",
+      "venv": "/opt/ruyi/venvs/triton",
+      "version": "0.2.0",
+      "implementation": "triton-riscv",
+      "ops": ["add", "mm"],
+      "probe_timeout_secs": 180
+    }
+  }
+}

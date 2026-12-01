@@ -1,22 +1,17 @@
-[package]
-name = "rvbench-worker-core"
+# rvbench-worker-core —— 单上游 workspace。
+#
+# 布局约束（PLAN v3 §2.1 / 红线 13 / 红线 18）：
+#   - 根清单是 virtual manifest：没有 [package]、没有 src/。
+#   - 加一个厂家 = 新增 vendors/<vendor>/ 目录，本文件不改。
+#   - 共享代码只在 crates/ 演进；vendors/ 只放板级事实与厂家 provider。
+#
+# tools/xtask 显式列为成员：CI 与本地都用 `cargo run -p xtask -- check`。
+# 它只做开发期校验（publish = false），不参与任何运行时依赖。
+[workspace]
+resolver = "3"
+members = ["crates/*", "vendors/*", "tools/xtask"]
+exclude = ["vendors/_template"]
+
+[workspace.package]
 version = "0.1.0"
 edition = "2024"
-exclude = ["webui/design/**"]
-
-[dependencies]
-anyhow = "1"
-axum = "0.8"
-chrono = { version = "0.4", features = ["serde"] }
-jsonschema = { version = "0.49.9", default-features = false }
-rusqlite = { version = "0.37", features = ["bundled"] }
-ryu = "1"
-serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["arbitrary_precision", "float_roundtrip"] }
-url = { version = "2", features = ["serde"] }
-sha2 = "0.10"
-tokio = { version = "1", features = ["full"] }
-uuid = { version = "1", features = ["v4", "v7", "serde"] }
-
-[dev-dependencies]
-tempfile = "3"

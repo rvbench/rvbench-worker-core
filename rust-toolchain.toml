@@ -1,0 +1,10 @@
+# 全仓唯一工具链（PLAN v3 §2.1 / §4.3：每个厂家只 fork 一份，工具链不许分叉）。
+#
+# 版本依据（TICKETS W02 / PLAN §18.6，2026-12-01 用户确认）：
+#   - 本地实测 rustc 1.100.1 / cargo 1.100.1 / rustfmt 1.11.0 / clippy 0.1.100；
+#   - K3 参考板已于 2026-12-01 升级到 1.100.1 并设为默认，native 编译 probe 通过。
+# 因此钉 1.100.1 而不是 "stable"：stable 会随镜像漂移，板端与 CI 会对不上。
+[toolchain]
+channel = "1.100.1"
+components = ["rustfmt", "clippy"]
+profile = "minimal"

@@ -1,0 +1,11 @@
+[package]
+name = "rvbench-worker-cli"
+version.workspace = true
+edition.workspace = true
+description = "Single CLI entry point for every vendor worker; re-exports engine and interfaces"
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive", "env"] }
+rvbench-worker-contract = { path = "../worker-contract" }
+rvbench-worker-engine = { path = "../worker-engine" }

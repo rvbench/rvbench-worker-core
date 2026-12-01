@@ -1,0 +1,43 @@
+# K3 baseline identity - 2026-12-01 (pre-Phase-1 snapshot)
+
+source           = GET /capabilities on board 127.0.0.1:18801 (deployed old worker)
+captured_at      = 2026-12-01T10:47+08:00  (repeats ran 10:50-10:53)
+host             = rvbench-worker-k3-1-32g (Bianbu 4.0.8, kernel 6.18.3-generic, riscv64)
+worker_id        = rvbench-worker-k3-1
+instance_id      = ea75a14d-4067-4c9f-92ec-66af5c144641
+board_id         = K3-1-32G
+backend          = k3
+protocol_version = 1.0.0
+delivery         = pull   capacity=1
+kinds            = ["func", "correctness", "performance"]
+contexts         = [{"cpus": "0-7", "id": "x100"}, {"ai_thread": true, "cpus": "8-15", "id": "a100"}]
+
+IDENTITY DIGESTS (local canonical JSON sha256; rule = sorted keys, UTF-8, no spaces)
+environment_sha256_raw            = 77aa01c538dfbf642c248eb48b66f219ccc69bd472f688258596bbf22af40558
+  ^ over /capabilities.environment verbatim (includes probe_compilation) = RED LINE 1 ANCHOR
+environment_sha256_probe_stripped = bdd4ede511c7d9707ed59431c204702e319781abc24f8b365c23f4096f7f98af
+  ^ same rule as worker-contract console grouping: probe_compilation removed from env and implementations.*
+environment.config_sha256 (worker) = e9de019c0a248f7080a700264daa2c3fc6555bce724bccac3a3800cefedaf1fd
+config.json raw-file sha256        = ef580607a6c5f504fcb8bb0bc0780bb1be98b24ff98457ea593f58127e0f0857
+note: deployed build does NOT expose environment_sha256 in /capabilities; the local digest above is the anchor.
+
+deployed binary:
+  07c2df851fe27ef5585c7676d0f9883abb4b8d48ed7352bcd19885767a0a227b  /opt/rvbench-v2/rvbench-worker
+  13195152 bytes, mtime 2026-11-23 03:59:22.610427482 +0800
+  ActiveState=active
+  ExecStart={ path=/opt/rvbench-v2/rvbench-worker ; argv[]=/opt/rvbench-v2/rvbench-worker --config /opt/rvbench-v2/config.json ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }
+
+runtimes:
+  - spacemit-ep  version=0.2.0  default=False  ready=True  source_kinds=c  ops=2  entry=c
+  - spacemit-triton  version=0.3.1  default=True  ready=True  source_kinds=python  ops=14  entry=python
+  - ruyiai-sdk  version=0.2.0  default=False  ready=True  source_kinds=python  ops=2  entry=python
+
+hw_metrics (environment):
+  {"clusters": [{"cpus": [8, 9, 10, 11, 12, 13, 14, 15], "id": "A100", "kind": "efficiency"}, {"cpus": [0, 1, 2, 3, 4, 5, 6, 7], "id": "X100", "kind": "performance"}], "enabled": true, "per_runtime_samples": {}, "perf_version": "perf version 6.18.3.g7d17e358c660"}
+
+job-derived env digests (probe-stripped) - all five jobs must agree:
+  k3-baseline-add-perf-ep-20261201-1  bdd4ede511c7d9707ed59431c204702e319781abc24f8b365c23f4096f7f98af
+  k3-baseline-add-perf-ep-20261201-2  bdd4ede511c7d9707ed59431c204702e319781abc24f8b365c23f4096f7f98af
+  k3-baseline-add-perf-ep-20261201-3  bdd4ede511c7d9707ed59431c204702e319781abc24f8b365c23f4096f7f98af
+  k3-baseline-add-perf-triton-20261201-1  bdd4ede511c7d9707ed59431c204702e319781abc24f8b365c23f4096f7f98af
+  k3-baseline-add-perf-triton-20261201-2  bdd4ede511c7d9707ed59431c204702e319781abc24f8b365c23f4096f7f98af

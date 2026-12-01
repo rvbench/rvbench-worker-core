@@ -1,0 +1,11 @@
+{
+ "hostname": "rvbench-worker-k3-1-32g",
+ "uname": "Linux rvbench-worker-k3-1-32g 6.18.3-generic #1.0.10.4 SMP PREEMPT_DYNAMIC Fri Oct 16 12:04:02 CST 2026 riscv64 GNU/Linux",
+ "os_release": "PRETTY_NAME=\"Bianbu 4.0.8\"\nNAME=\"Bianbu\"\nVERSION_ID=\"4.0.8\"\nVERSION=\"4.0.8 (Resolute Raccoon)\"",
+ "lscpu_head": "架构：                                   riscv64\n字节序：                                 Little Endian\nCPU:                                     16\n在线 CPU 列表：                          0-15\n型号名称：                               Spacemit(R) A100\n每个核的线程数：                         0\n每个座的核数：                           0\n座：                                     0\nFrequency boost:                         禁用\n型号名称：                               Spacemit(R) X100\n每个核的线程数：                         0\n每个座的核数：                           0\n座：                                     0\n型号名称：                               spacemit,a100\nCPU 系列：                               0x8000000041000002\n型号：                                   0x10000000d5686200\n每个核的线程数：                         1\n每个座的核数：                           8\n座：                                     1\nCPU(s) scaling MHz:                      100%\nCPU 最大 MHz：                           1800.0000\nCPU 最小 MHz：                           614.4000\n型号名称：                               spacemit,x100\nCPU 系列：                               0x8000000058000002\n型号：                                   0x33d8a600",
+ "perf": "perf version 6.18.3.g7d17e358c660",
+ "gcc": "gcc (Bianbu 15.2.0-16ubuntu1bb5) 15.2.0",
+ "python": "Python 3.14.4",
+ "torch": "2.9.1+debian 3.6.0",
+ "cpu_online": "0-15"
+}

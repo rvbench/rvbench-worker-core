@@ -1,0 +1,13 @@
+schema = 1
+name = "spacemit"
+display_name = "SpacemiT"
+package = "rvbench-worker-spacemit"
+bin = "rvbench-worker-spacemit"
+maintainers = ["spacemit-team"]
+upstream = "https://github.com/rvbench/rvbench-worker-core"
+default_chip = "spacemit-k3"
+chips = ["spacemit-k1", "spacemit-k3", "spacemit-k5"]
+providers = ["ep", "triton", "ruyi"]
+target = "riscv64gc-unknown-linux-gnu.2.38"
+unit = "rvbench-worker@.service"
+artifacts = ["rvbench-worker-spacemit"]

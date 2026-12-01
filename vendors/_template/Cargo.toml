@@ -1,0 +1,19 @@
+# 厂家骨架。本目录由根 Cargo.toml 的 exclude 排除，不参与上游 workspace 编译，
+# 但可以单独验证：cargo check --manifest-path vendors/_template/Cargo.toml
+#
+# 复制为 vendors/<vendor>/ 之后：
+#   1. 改 package / bin 名为 rvbench-worker-<vendor>；
+#   2. 改 vendor.toml 的 name / display_name / package / bin / chips / default_chip；
+#   3. 不要去根 Cargo.toml 里加 member —— members 已用 vendors/* glob。
+[package]
+name = "rvbench-worker-template"
+version = "0.1.0"
+edition = "2024"
+description = "Vendor skeleton: copy to vendors/<vendor>/ and rename"
+
+[[bin]]
+name = "rvbench-worker-template"
+path = "src/main.rs"
+
+[dependencies]
+rvbench-worker-cli = { path = "../../crates/worker-cli" }

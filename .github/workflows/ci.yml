@@ -1,0 +1,94 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # 厂家矩阵由 vendors/*/vendor.toml 生成：加一个厂家不需要改本文件（红线 18）。
+  prepare:
+    name: vendor matrix
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.matrix.outputs.matrix }}
+      count: ${{ steps.matrix.outputs.count }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: matrix
+        name: build matrix from vendor.toml
+        run: |
+          set -eu
+          entries=""
+          count=0
+          for manifest in vendors/*/vendor.toml; do
+            [ -f "$manifest" ] || continue
+            vendor=$(basename "$(dirname "$manifest")")
+            case "$vendor" in _*) continue ;; esac
+            package=$(sed -n 's/^package *= *"\(.*\)"/\1/p' "$manifest" | head -1)
+            binary=$(sed -n 's/^bin *= *"\(.*\)"/\1/p' "$manifest" | head -1)
+            if [ -z "$package" ] || [ -z "$binary" ]; then
+              echo "::error file=$manifest::missing package or bin"
+              exit 1
+            fi
+            entries="$entries${entries:+,}{\"vendor\":\"$vendor\",\"package\":\"$package\",\"bin\":\"$binary\"}"
+            count=$((count + 1))
+          done
+          echo "matrix={\"include\":[$entries]}" >> "$GITHUB_OUTPUT"
+          echo "count=$count" >> "$GITHUB_OUTPUT"
+          echo "vendors: $count"
+
+  checks:
+    name: fmt / check / clippy / test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - name: fmt
+        run: cargo fmt --all --check
+      - name: check
+        run: cargo check --workspace --all-targets
+      - name: clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: test
+        run: cargo test --workspace
+      - name: vendor template compiles standalone
+        run: cargo check --manifest-path vendors/_template/Cargo.toml
+
+  vendor:
+    name: vendor ${{ matrix.vendor }}
+    needs: prepare
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.prepare.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: check vendor crate
+        run: cargo check -p ${{ matrix.package }} --all-targets
+      - name: binary name matches vendor.toml
+        run: |
+          set -eu
+          cargo build -p ${{ matrix.package }}
+          test -x "target/debug/${{ matrix.bin }}"
+          echo "ok: ${{ matrix.bin }}"
+
+  boundaries:
+    name: boundaries / vendor metadata
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: xtask check (vendor.toml ↔ Cargo.toml ↔ CHIPS)
+        run: cargo run -p xtask -- check
+      - name: xtask vendors
+        run: cargo run -p xtask -- vendors
+      - name: boundary scripts
+        run: sh tools/check-boundaries.sh all
