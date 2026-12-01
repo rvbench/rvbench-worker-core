@@ -428,7 +428,6 @@ mod tests {
         assert!(error.to_string().contains("ruyi"), "{error}");
     }
 
-    #[cfg(feature = "provider-llvm")]
     /// PLAN §3.2：配置写了 llvm 但二进制没编入 provider-llvm → 启动失败并提示重新构建，
     /// 不静默忽略。用 feature 关掉时这条路径才有意义。
     #[cfg(not(feature = "provider-llvm"))]
