@@ -1,4 +1,4 @@
-//! W30 HTTP 路由测试：/healthz /capabilities /jobs /metrics /observability /ui /flags 占位。
+//! W30/W51 HTTP 路由测试：/healthz /capabilities /jobs /metrics /observability /ui /flags。
 //!
 //! 用 tower::oneshot 直接打 Router，不占端口；执行仍走 FakeMetal + fake provider。
 
@@ -49,7 +49,7 @@ fn parse(body: &str) -> Value {
 }
 
 #[tokio::test]
-async fn health_capabilities_and_flags_placeholder() {
+async fn health_capabilities_and_flags() {
     let data = Scratch::new("http-health");
     let worker = build_worker(&data);
     let executor = worker.executor();
@@ -90,10 +90,20 @@ async fn health_capabilities_and_flags_placeholder() {
         "config_sha256 is a stable digest, not a random value"
     );
 
-    // /flags is a reserved mount: 501 + a note, never a 404 (W51 replaces the body).
+    // /flags 是本地运维端点（W51）：PLAN §8.6 的列表形状，不是占位。
     let (status, body) = call(&router, "GET", "/flags", None).await;
-    assert_eq!(status, StatusCode::NOT_IMPLEMENTED);
-    assert!(parse(&body)["note"].as_str().unwrap().contains("W51"));
+    assert_eq!(status, StatusCode::OK);
+    let flags = parse(&body);
+    assert_eq!(flags["worker_id"], support::WORKER_ID);
+    assert!(
+        flags["instance_id"]
+            .as_str()
+            .is_some_and(|id| !id.is_empty())
+    );
+    assert_eq!(
+        flags["flags"].as_array().unwrap().len(),
+        rvbench_worker_engine::flags::FLAG_COUNT
+    );
 }
 
 #[tokio::test]

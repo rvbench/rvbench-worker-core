@@ -10,7 +10,9 @@
 //!   `<data_dir>/flags.json`（仅 runtime 类）→ effective value，来源记 [`Source`]；
 //! - 不变量（PLAN §8.8）：F1 / F2 由 [`check_registry`] 强制，F3 由单测源码自检，F5 由
 //!   [`FlagError::UnknownKey`] 强制（错误信息含 key 名）；
-//! - `GET /flags`、审计、HTTP 在 W51；CLI 在 W52；本文件不依赖 `clap`（§8.11）。
+//! - `/flags` 的 HTTP 路由与安全边界在 `http.rs`（W51）；审计（F6）在本文件的
+//!   [`AuditEntry`] / [`read_audit`] / `set_runtime_audited`；CLI 参数解析在
+//!   `worker-cli`（W52），本文件保持纯逻辑、不依赖 `clap`（§8.11）。
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -25,6 +27,12 @@ pub const FLAG_COUNT: usize = 14;
 
 /// runtime 覆盖（由 worker 自己写入、人不要手改）的状态文件名，位于 `<data_dir>/` 下。
 pub const FLAGS_FILE: &str = "flags.json";
+
+/// 审计文件名：`<data_dir>/flags-audit.jsonl`（F6，append-only，每行一条 JSON）。
+///
+/// 每次 `POST` / `DELETE /flags/{key}` 成功（以及 CLI `flags set/unset`）追加一行；
+/// 由 [`Flags::set_runtime_audited`] / [`Flags::clear_runtime_audited`] 写入。
+pub const AUDIT_FILE: &str = "flags-audit.jsonl";
 
 /// owner 占位字符串：TICKETS §5-H 要求 Phase 5 开工前填真人 owner，这是 gate。
 pub const OWNER_PLACEHOLDER: &str = "待指派";
@@ -791,6 +799,93 @@ impl EffectiveFlag {
     }
 }
 
+/// 一次 runtime flag 变更的动作（F6 审计行）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AuditAction {
+    /// `set`：写入一条 runtime 覆盖。
+    Set,
+    /// `unset`：删除 runtime 覆盖，回落到 config / 默认值。
+    Unset,
+}
+
+impl AuditAction {
+    /// JSON 行里的动作名。
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            AuditAction::Set => "set",
+            AuditAction::Unset => "unset",
+        }
+    }
+}
+
+/// F6 审计行（`<data_dir>/flags-audit.jsonl` 里的一行）。
+///
+/// 字段固定为：时间 / key / 动作 / 旧值 / 新值 / 来源 / 远端地址。
+/// - `at`：RFC 3339 时间；engine 不引入时间库，由 HTTP / CLI 用 `contract::now()` 填；
+/// - `source`：变更来源，HTTP 与 CLI 都是 `runtime`（PLAN §8.6）；
+/// - `remote`：HTTP 请求的 peer 地址（`ConnectInfo<SocketAddr>`）；CLI 或缺失时为 `null`。
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct AuditEntry {
+    pub at: String,
+    pub key: String,
+    pub action: AuditAction,
+    pub old: Value,
+    pub new: Value,
+    pub source: String,
+    pub remote: Option<String>,
+}
+
+impl AuditEntry {
+    /// 构造一行审计（HTTP / CLI 共用）。
+    pub fn new(
+        at: impl Into<String>,
+        key: impl Into<String>,
+        action: AuditAction,
+        old: Value,
+        new: Value,
+        source: impl Into<String>,
+        remote: Option<String>,
+    ) -> Self {
+        Self {
+            at: at.into(),
+            key: key.into(),
+            action,
+            old,
+            new,
+            source: source.into(),
+            remote,
+        }
+    }
+}
+
+/// 审计文件路径：`<data_dir>/flags-audit.jsonl`。
+pub fn audit_path(data_dir: &Path) -> PathBuf {
+    data_dir.join(AUDIT_FILE)
+}
+
+/// 读最近 `limit` 行审计（最新的在最后）。
+///
+/// 审计是日志而不是状态：文件不存在返回空；坏行跳过（worker 自己 append，正常不会坏）。
+/// 状态类文件（`flags.json`）仍然 fail closed。
+pub fn read_audit(data_dir: &Path, limit: usize) -> Result<Vec<AuditEntry>, FlagError> {
+    let path = audit_path(data_dir);
+    let text = match fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(source) if source.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(source) => return Err(FlagError::ReadFile { path, source }),
+    };
+    let mut entries: Vec<AuditEntry> = text
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .filter_map(|line| serde_json::from_str::<AuditEntry>(line).ok())
+        .collect();
+    if entries.len() > limit {
+        entries.drain(..entries.len() - limit);
+    }
+    Ok(entries)
+}
+
 /// flag 注册表 / 解析 / 本地设置的错误。
 ///
 /// F5：未知 key 用 [`FlagError::UnknownKey`]，`Display` 一定包含 key 名。
@@ -990,6 +1085,76 @@ impl Flags {
         Ok(())
     }
 
+    /// 设置一条 runtime flag 并追加 F6 审计行（W51 的 HTTP / W52 的 CLI 共用）。
+    ///
+    /// 顺序遵循 PLAN §8.6：校验 → 临时文件 → `fsync` → `rename` → 内存 → 审计。
+    /// 返回写入后的 effective value。审计写失败时状态已经更新（审计是日志，
+    /// 不回滚一次已经生效的 flag），错误如实上报。
+    pub fn set_runtime_audited(
+        &mut self,
+        key: FlagKey,
+        value: Value,
+        at: &str,
+        remote: Option<&str>,
+    ) -> Result<Value, FlagError> {
+        let data_dir = self
+            .data_dir
+            .clone()
+            .ok_or(FlagError::NoDataDir { key: key.as_str() })?;
+        let old = self.get(key).value().clone();
+        self.set_runtime(key, value)?;
+        let new = self.get(key).value().clone();
+        append_audit_line(
+            &data_dir,
+            &AuditEntry::new(
+                at,
+                key.as_str(),
+                AuditAction::Set,
+                old,
+                new.clone(),
+                "runtime",
+                remote.map(str::to_string),
+            ),
+        )?;
+        Ok(new)
+    }
+
+    /// 删除一条 runtime 覆盖并追加 F6 审计行（幂等：没有覆盖也记一行 `unset`）。
+    ///
+    /// 返回回落后的 effective value。
+    pub fn clear_runtime_audited(
+        &mut self,
+        key: FlagKey,
+        at: &str,
+        remote: Option<&str>,
+    ) -> Result<Value, FlagError> {
+        let data_dir = self
+            .data_dir
+            .clone()
+            .ok_or(FlagError::NoDataDir { key: key.as_str() })?;
+        let old = self.get(key).value().clone();
+        self.clear_runtime(key)?;
+        let new = self.get(key).value().clone();
+        append_audit_line(
+            &data_dir,
+            &AuditEntry::new(
+                at,
+                key.as_str(),
+                AuditAction::Unset,
+                old,
+                new.clone(),
+                "runtime",
+                remote.map(str::to_string),
+            ),
+        )?;
+        Ok(new)
+    }
+
+    /// 当前是否持有某条 runtime 覆盖（`DELETE` 的 `removed` 字段用）。
+    pub fn has_runtime_override(&self, key: FlagKey) -> bool {
+        self.runtime_values[key.index()].is_some()
+    }
+
     /// 从注册表渲染 `docs/flags.md`。
     ///
     /// 纯函数：只读 [`SPECS`]，与进程内的 effective value 无关，因此 W52 的
@@ -998,7 +1163,7 @@ impl Flags {
         let mut out = String::new();
         out.push_str("# Worker flag 台账\n\n");
         out.push_str("> **该文件由注册表渲染生成，勿手改。** 注册表在 `crates/worker-engine/src/flags.rs`，\n");
-        out.push_str("> 渲染入口是 `Flags::render_markdown()`；W52 的 `flags docs --check` 会在 CI 比对生成物。\n\n");
+        out.push_str("> 渲染入口是 `Flags::render_markdown()`；`rvbench-worker flags docs --check` 在 CI 逐字节比对生成物。\n\n");
         out.push_str("解析顺序（PLAN §8.5）：编译期默认值 → `EngineConfig.flags` → `<data_dir>/flags.json`（仅 runtime 类）→ effective value。\n\n");
         out.push_str("未知 key 是启动错误（F5）；`flags.json` 是 worker 自己拥有的状态文件，人不要手改。\n\n");
         out.push_str(&format!(
@@ -1047,7 +1212,50 @@ impl Flags {
         );
         out.push_str("- `到期`：`never` 只对 `ops` 合法；`release` / `experiment` 必须写到里程碑，过期由 CI 拦截。\n");
         out.push_str("- `since`：该 flag 进入注册表的版本（本次注册表随 0.2.0 引入）。\n");
-        out.push_str("- `status`：`alpha` / `beta` / `deprecated`，生命周期见 PLAN §8.9。\n");
+        out.push_str("- `status`：`alpha` / `beta` / `deprecated`，生命周期见 PLAN §8.9。\n\n");
+
+        // ---- HTTP（W51 / PLAN §8.6–§8.7）----
+        out.push_str("## HTTP 端点（`/flags`，PLAN §8.6–§8.7）\n\n");
+        out.push_str("本地运维端点，**不进 OpenAPI**（红线 9）：schema 只在本文件，不触发 4 仓 wire rev 联动。\n\n");
+        out.push_str("| 方法 | 路径 | 说明 |\n| --- | --- | --- |\n");
+        out.push_str("| GET | `/flags` | 列表：`worker_id` / `instance_id` / `flags[]`；每条字段为本文件台账 + `value` / `source` / `settable` |\n");
+        out.push_str("| GET | `/flags/{key}` | 单条；未知 key → `404 FLAG_UNKNOWN` |\n");
+        out.push_str("| GET | `/flags/audit?limit=50` | 最近 N 行审计（默认 50，上限 1000），读 `<data_dir>/flags-audit.jsonl` |\n");
+        out.push_str("| POST | `/flags/{key}` | body `{\"value\": ...}`：写入 runtime 覆盖；成功 `200` + `{\"key\",\"value\",\"source\":\"runtime\",\"applies\":\"immediate\"}` |\n");
+        out.push_str("| DELETE | `/flags/{key}` | 删除 runtime 覆盖，回落到 config / 默认值；成功 `200` + `applies`，同样审计 |\n\n");
+        out.push_str("错误语义：\n\n");
+        out.push_str("| 情况 | 响应 |\n| --- | --- |\n");
+        out.push_str("| key 不存在 | `404 FLAG_UNKNOWN` |\n");
+        out.push_str("| 值类型 / 范围不合法 | `400 FLAG_INVALID` + `allowed`（允许值见上表） |\n");
+        out.push_str(
+            "| `settable=restart` | `409 FLAG_INIT_ONLY` + `config_path`（改配置并重启） |\n",
+        );
+        out.push_str("| 非 loopback 且 `flags.allow_remote=false` | `403 FLAG_LOCAL_ONLY` |\n");
+        out.push_str("| 本地 flag 状态不可用 / 读写失败 | `500 FLAG_STATE_UNAVAILABLE` / `500 FLAG_STATE_IO` / `500 FLAG_STATE_CORRUPT` |\n\n");
+        out.push_str("安全边界（PLAN §8.7）：\n\n");
+        out.push_str("- 写端点默认只允许 loopback；peer 地址取 `ConnectInfo<SocketAddr>`，取不到地址时按非 loopback 拒绝（fail closed）。\n");
+        out.push_str("- `flags.allow_remote` 是 `restart` 类：远程 `POST` 它只会得到 `409`，不能通过远程请求把自己打开。\n");
+        out.push_str("- 只读端点与 `/capabilities` 同类，不额外限制；写入一律落盘走 `Flags::set_runtime` / `clear_runtime`。\n\n");
+
+        // ---- 审计（F6）----
+        out.push_str("## 审计（F6）\n\n");
+        out.push_str("每次 runtime 覆盖的 set / unset 追加一行 `<data_dir>/flags-audit.jsonl`（append-only JSONL），\n");
+        out.push_str("顺序：校验 → 临时文件 → `fsync` → `rename` → 内存 → 审计（PLAN §8.6）。\n\n");
+        out.push_str("```json\n");
+        out.push_str("{\"at\":\"2026-12-01T12:00:00+08:00\",\"key\":\"executor.accept_direct\",\"action\":\"set\",\"old\":true,\"new\":false,\"source\":\"runtime\",\"remote\":\"127.0.0.1:54321\"}\n");
+        out.push_str("```\n\n");
+        out.push_str("- `at`：RFC 3339；engine 不引入时间库，由 HTTP / CLI 填。\n");
+        out.push_str(
+            "- `source`：固定 `runtime`；`remote` 是 HTTP peer 地址，CLI 写入时为 `null`。\n\n",
+        );
+
+        // ---- CLI（§8.11）----
+        out.push_str("## CLI（PLAN §8.11）\n\n");
+        out.push_str("`rvbench-worker flags list|get|set|unset|audit|docs`（参数解析在 `crates/worker-cli`，\n");
+        out.push_str("纯逻辑在本文件；三个厂家共用同一套行为，本文件不依赖 `clap`）。\n\n");
+        out.push_str("- 离线路径：读配置文件 → `Flags::parse` → 直接改 `<data_dir>/flags.json`；CLI 不假设 worker 正在运行。\n");
+        out.push_str("- `flags set/unset` 复用 `Flags::set_runtime_audited` / `clear_runtime_audited`，因此同样落盘并写审计。\n");
+        out.push_str("- `flags list/get/audit` 支持 `--json`；`flags docs` 打印本文件，`flags docs --check` 逐字节比对，不一致退出码 1。\n");
         out
     }
 
@@ -1158,6 +1366,29 @@ fn write_flags_file(
         });
     }
     Ok(())
+}
+
+/// 追加一行审计：打开（或创建）`flags-audit.jsonl`，写一行 JSON + 换行并 `fsync`。
+///
+/// 失败映射为 [`FlagError::WriteFile`]（与状态文件写失败同一类错误）。
+fn append_audit_line(data_dir: &Path, entry: &AuditEntry) -> Result<(), FlagError> {
+    let path = audit_path(data_dir);
+    let mut bytes = serde_json::to_vec(entry).map_err(|error| FlagError::WriteFile {
+        path: path.clone(),
+        source: std::io::Error::other(error),
+    })?;
+    bytes.push(b'\n');
+    let result = (|| -> std::io::Result<()> {
+        fs::create_dir_all(data_dir)?;
+        let mut file = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)?;
+        file.write_all(&bytes)?;
+        file.sync_all()?;
+        Ok(())
+    })();
+    result.map_err(|source| FlagError::WriteFile { path, source })
 }
 
 /// 部署声明里的 flags 段（`EngineConfig.flags`）。
@@ -1659,6 +1890,51 @@ mod tests {
         assert_eq!(on_disk.entries.len(), 1);
         // 幂等：再 clear 一次不算错误。
         flags.clear_runtime(FlagKey::StderrTailChars).unwrap();
+    }
+
+    #[test]
+    fn audited_set_and_clear_append_f6_lines() {
+        let data_dir = TempDataDir::new("audit");
+        let mut flags = Flags::parse(&FlagsConfig::default(), Some(data_dir.path())).unwrap();
+        flags
+            .set_runtime_audited(
+                FlagKey::AcceptDirect,
+                json!(false),
+                "2026-12-01T00:00:00Z",
+                Some("127.0.0.1:1234"),
+            )
+            .unwrap();
+        flags
+            .clear_runtime_audited(FlagKey::AcceptDirect, "2026-12-01T00:00:01Z", None)
+            .unwrap();
+
+        let entries = read_audit(data_dir.path(), 50).unwrap();
+        assert_eq!(entries.len(), 2, "{entries:?}");
+        assert_eq!(entries[0].at, "2026-12-01T00:00:00Z");
+        assert_eq!(entries[0].key, "executor.accept_direct");
+        assert_eq!(entries[0].action, AuditAction::Set);
+        assert_eq!(entries[0].old, json!(true));
+        assert_eq!(entries[0].new, json!(false));
+        assert_eq!(entries[0].source, "runtime");
+        assert_eq!(entries[0].remote.as_deref(), Some("127.0.0.1:1234"));
+        assert_eq!(entries[1].action, AuditAction::Unset);
+        assert_eq!(entries[1].old, json!(false));
+        assert_eq!(entries[1].new, json!(true));
+        assert_eq!(entries[1].remote, None);
+
+        // limit 取最近 N 行；审计文件缺失时是空列表。
+        assert_eq!(read_audit(data_dir.path(), 1).unwrap().len(), 1);
+        assert_eq!(
+            read_audit(&data_dir.path().join("missing"), 10).unwrap(),
+            Vec::new()
+        );
+
+        // restart 类在写审计之前就被拒绝（校验先于落盘与审计）。
+        let error = flags
+            .set_runtime_audited(FlagKey::Capacity, json!(2), "2026-12-01T00:00:02Z", None)
+            .expect_err("restart 类不能走 audited 写路径");
+        assert!(matches!(error, FlagError::NotRuntime { .. }), "{error}");
+        assert_eq!(read_audit(data_dir.path(), 50).unwrap().len(), 2);
     }
 
     #[test]

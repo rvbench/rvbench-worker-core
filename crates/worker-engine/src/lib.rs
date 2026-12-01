@@ -130,6 +130,8 @@ impl WorkerBuilder {
         let flags = Flags::parse(&config.flags, Some(&data_dir))
             .map_err(|error| anyhow!("invalid flags: {error}"))?;
         let limits = ExecutionLimits::from_flags(&flags, config.capacity);
+        // W51：把同一份 effective flags 交给 /flags 路由（HTTP 视图含 config 层与真实 source）。
+        http::install_flags(&data_dir, flags.clone());
 
         // 旧 worker 的两段 environment 摘要：worker 自带 compiler + evaluator，
         // 以及部署配置的稳定摘要（用于区分"同一块板的不同配置"）。
@@ -327,7 +329,13 @@ impl Worker {
         let listener = self.listener.take().ok_or_else(|| {
             anyhow!("worker is not bound: call Worker::bind() before run_bound()")
         })?;
-        axum::serve(listener, http::router(self.executor.clone())).await?;
+        // /flags 写端点的安全边界要看 peer 地址（PLAN §8.7）：用 connect info 起服务。
+        axum::serve(
+            listener,
+            http::router(self.executor.clone())
+                .into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .await?;
         Ok(())
     }
 }

@@ -1,37 +1,50 @@
-//! HTTP 薄路由：只做 `Executor` / `Console` 的转接，不直接开事务。
+//! HTTP 薄路由：只做 `Executor` / `Console` / `/flags` 的转接，不直接开事务。
 //!
 //! 路由与旧 worker 一致（PLAN v3 §6.3）：`/healthz` `/capabilities` `/jobs`
 //! `/jobs/{id}` `/attempts/{id}` `/metrics` `/observability/summary` `/results`
-//! `/leaderboard` `/ui`；`/flags` 本轮只挂占位（W51 接真实实现）。
+//! `/leaderboard` `/ui`；`/flags` 是本地运维端点（PLAN §8.6–§8.7，W51）。
+//!
+//! `/flags` 的设计（红线 9：不进 OpenAPI，schema 写在 `docs/flags.md`）：
+//! - 写端点默认只允许 loopback：peer 地址取 `ConnectInfo<SocketAddr>`，取不到即拒绝；
+//! - `flags.allow_remote` 只能是 restart 类，远程 POST 它只会得到 409；
+//! - 写入走 `Flags::set_runtime_audited` / `clear_runtime_audited`（原子落盘 + F6 审计），
+//!   路由侧**不**另写 `flags.json`。
 //!
 //! 红线 3：不出现厂家名。
 //! 红线 11：只用安全 Rust（PLAN §11）。
 
-use std::sync::Arc;
+use std::collections::BTreeMap;
+use std::convert::Infallible;
+use std::net::SocketAddr;
+use std::path::{Path as StdPath, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 use axum::{
     Json, Router,
-    extract::{DefaultBodyLimit, Path, Query, State},
-    http::{StatusCode, header},
-    response::IntoResponse,
+    body::Bytes,
+    extract::{ConnectInfo, DefaultBodyLimit, Extension, FromRequestParts, Path, Query, State},
+    http::{StatusCode, header, request::Parts},
+    response::{IntoResponse, Response},
     routing::{get, post},
 };
 use rvbench_worker_contract::console;
 use rvbench_worker_contract::{
     ApiError, JobRecord, LeaderboardPage, LeaderboardQuery, ObservationSummary, RawJson,
-    ResultQuery, ResultsPage, WorkerRegistration, WorkerSubmission, decode, terminal,
+    ResultQuery, ResultsPage, WorkerRegistration, WorkerSubmission, decode, now, terminal,
 };
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::executor::Executor;
+use crate::flags::{FlagError, FlagKey, Flags, FlagsConfig};
 
 /// worker 的全部 HTTP 路由。
 ///
 /// `/ui` 与 `/assets/rvbench-logo.svg` 来自 `rvbench-worker-webui`（静态资源，红线 16）。
 pub fn router(worker: Arc<Executor>) -> Router {
     let metrics_console = worker.console();
+    let flags = loaded_flag_state(worker.data_dir());
     Router::new()
         .route("/healthz", get(healthz))
         .route("/capabilities", get(capabilities))
@@ -42,15 +55,390 @@ pub fn router(worker: Arc<Executor>) -> Router {
         .route("/observability/summary", get(summary))
         .route("/results", get(results))
         .route("/leaderboard", get(leaderboard))
-        .route("/flags", get(flags_placeholder))
+        // /flags：本地运维端点（PLAN §8.6–§8.7），不进 OpenAPI（红线 9）。
+        .route("/flags", get(flags_list))
+        .route("/flags/audit", get(flags_audit))
+        .route(
+            "/flags/{key}",
+            get(flag_show).post(flag_set).delete(flag_unset),
+        )
         .with_state(worker)
         .merge(rvbench_worker_webui::router())
         .layer(DefaultBodyLimit::max(8 * 1024 * 1024))
+        .layer(Extension(FlagState(flags)))
         .layer(axum::middleware::from_fn_with_state(
             metrics_console,
             console::http_metrics,
         ))
 }
+
+// ---------------------------------------------------------------------------
+// /flags 的运行期状态（PLAN §8.6–§8.7）
+// ---------------------------------------------------------------------------
+
+/// `/flags` 写端点共享的 flag 状态；与装配期 `Flags::parse` 是同一份实例，
+/// 因此 config 层、runtime 层与 `source` 字段在 HTTP 视图里保持真实。
+pub type SharedFlags = Arc<Mutex<Flags>>;
+
+type FlagRegistry = BTreeMap<PathBuf, SharedFlags>;
+
+fn flag_registry() -> &'static Mutex<FlagRegistry> {
+    static REGISTRY: OnceLock<Mutex<FlagRegistry>> = OnceLock::new();
+    REGISTRY.get_or_init(|| Mutex::new(BTreeMap::new()))
+}
+
+fn flag_registry_lock() -> MutexGuard<'static, FlagRegistry> {
+    flag_registry()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// 装配期把 `Flags` 注册给 `/flags` 路由（`WorkerBuilder::build` 调用一次）。
+///
+/// `data_dir` 是 worker 的唯一状态目录，也是路由侧拿到 `Flags` 的键：
+/// `http::router` 只拿得到 `Arc<Executor>`（其 `data_dir()`），不另开第二套解析链。
+pub fn install_flags(data_dir: &StdPath, flags: Flags) {
+    flag_registry_lock().insert(data_dir.to_path_buf(), Arc::new(Mutex::new(flags)));
+}
+
+/// 路由侧的 flag 状态：优先用装配期注册的实例（含 config 层）；
+/// 退回"只有默认 + runtime 层"的独立实例（直接构造 router 的测试 / 嵌入场景）。
+fn loaded_flag_state(data_dir: &StdPath) -> Option<SharedFlags> {
+    if let Some(flags) = flag_registry_lock().get(data_dir) {
+        return Some(flags.clone());
+    }
+    Flags::parse(&FlagsConfig::default(), Some(data_dir))
+        .ok()
+        .map(|flags| Arc::new(Mutex::new(flags)))
+}
+
+/// 通过 axum `Extension` 注入的 flag 状态（装配期没注册时是 `None`，写端点返回 500）。
+#[derive(Clone)]
+struct FlagState(Option<SharedFlags>);
+
+impl FlagState {
+    fn lock(&self) -> Result<MutexGuard<'_, Flags>, FlagApiError> {
+        self.0
+            .as_ref()
+            .map(|flags| {
+                flags
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+            })
+            .ok_or_else(FlagApiError::state_unavailable)
+    }
+}
+
+/// 远端地址：真实监听从 `into_make_service_with_connect_info` 注入
+/// `ConnectInfo<SocketAddr>`；直接构造 Router（测试 / 嵌入）时没有地址 → `None`。
+struct PeerAddr(Option<SocketAddr>);
+
+impl<S> FromRequestParts<S> for PeerAddr
+where
+    S: Send + Sync,
+{
+    type Rejection = Infallible;
+
+    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
+        Ok(PeerAddr(
+            parts
+                .extensions
+                .get::<ConnectInfo<SocketAddr>>()
+                .map(|info| info.0),
+        ))
+    }
+}
+
+/// `/flags` 的错误响应：HTTP 状态 + 机器可读 code + 说明（PLAN §8.6）。
+struct FlagApiError {
+    status: StatusCode,
+    code: &'static str,
+    message: String,
+    /// `400 FLAG_INVALID` 时的允许值文本（来自注册表 `Bounds::render`）。
+    allowed: Option<String>,
+    /// `409 FLAG_INIT_ONLY` 时给人改配置的落点。
+    config_path: Option<String>,
+}
+
+impl FlagApiError {
+    fn unknown(key: &str) -> Self {
+        Self {
+            status: StatusCode::NOT_FOUND,
+            code: "FLAG_UNKNOWN",
+            message: format!(
+                "未知 flag key `{key}`：不在 {count} 条闭集注册表内（GET /flags 可列全部 key）",
+                count = crate::flags::FLAG_COUNT
+            ),
+            allowed: None,
+            config_path: None,
+        }
+    }
+
+    fn invalid(key: &str, reason: impl std::fmt::Display) -> Self {
+        Self {
+            status: StatusCode::BAD_REQUEST,
+            code: "FLAG_INVALID",
+            message: format!("flag `{key}` 的值不合法：{reason}"),
+            allowed: FlagKey::from_key(key).map(|flag| flag.spec().bounds.render()),
+            config_path: None,
+        }
+    }
+
+    fn invalid_body(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::BAD_REQUEST,
+            code: "FLAG_INVALID",
+            message: message.into(),
+            allowed: None,
+            config_path: None,
+        }
+    }
+
+    fn init_only(key: &str) -> Self {
+        Self {
+            status: StatusCode::CONFLICT,
+            code: "FLAG_INIT_ONLY",
+            message: format!("flag `{key}` 是 restart 类：写配置文件后重启生效，不能热改"),
+            allowed: None,
+            config_path: Some(format!("EngineConfig.flags.{key}")),
+        }
+    }
+
+    fn local_only(peer: Option<SocketAddr>) -> Self {
+        let origin = peer.map_or_else(
+            || "无法确认对端地址".to_string(),
+            |addr| format!("请求来自 {addr}"),
+        );
+        Self {
+            status: StatusCode::FORBIDDEN,
+            code: "FLAG_LOCAL_ONLY",
+            message: format!(
+                "{origin}：/flags 写端点默认只允许 loopback；要远程写，请在配置里设置 flags.allow_remote=true 并重启"
+            ),
+            allowed: None,
+            config_path: Some("EngineConfig.flags.flags.allow_remote".to_string()),
+        }
+    }
+
+    fn state_unavailable() -> Self {
+        Self {
+            status: StatusCode::INTERNAL_SERVER_ERROR,
+            code: "FLAG_STATE_UNAVAILABLE",
+            message: "flag 状态未装配：/flags 需要 WorkerBuilder::build 注册的 Flags 实例"
+                .to_string(),
+            allowed: None,
+            config_path: None,
+        }
+    }
+
+    fn state_io(action: &str, path: &StdPath, error: &std::io::Error) -> Self {
+        Self {
+            status: StatusCode::INTERNAL_SERVER_ERROR,
+            code: "FLAG_STATE_IO",
+            message: format!(
+                "{action} flag 状态文件失败 {path}：{error}",
+                path = path.display()
+            ),
+            allowed: None,
+            config_path: None,
+        }
+    }
+
+    fn state_corrupt(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::INTERNAL_SERVER_ERROR,
+            code: "FLAG_STATE_CORRUPT",
+            message: message.into(),
+            allowed: None,
+            config_path: None,
+        }
+    }
+
+    fn internal(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::INTERNAL_SERVER_ERROR,
+            code: "FLAG_STATE_UNAVAILABLE",
+            message: message.into(),
+            allowed: None,
+            config_path: None,
+        }
+    }
+}
+
+impl From<FlagError> for FlagApiError {
+    fn from(error: FlagError) -> Self {
+        match error {
+            FlagError::UnknownKey { key } => Self::unknown(&key),
+            FlagError::InvalidValue { key, reason } => Self::invalid(key, reason),
+            FlagError::NotRuntime { key } => Self::init_only(key),
+            FlagError::NoDataDir { key } => Self {
+                status: StatusCode::INTERNAL_SERVER_ERROR,
+                code: "FLAG_STATE_UNAVAILABLE",
+                message: format!("无法设置 runtime flag `{key}`：worker 未配置 data_dir"),
+                allowed: None,
+                config_path: None,
+            },
+            FlagError::ReadFile { path, source } => Self::state_io("读取", &path, &source),
+            FlagError::WriteFile { path, source } => Self::state_io("写入", &path, &source),
+            FlagError::ParseFile { path, message } => Self::state_corrupt(format!(
+                "flag 状态文件格式错误 {path}：{message}",
+                path = path.display()
+            )),
+            FlagError::RuntimeFileRestartFlag { key } => Self::state_corrupt(format!(
+                "flags.json 里出现非 runtime 类 flag `{key}`：文件被手改或损坏"
+            )),
+            FlagError::Registry { violations } => Self::state_corrupt(format!(
+                "flag 注册表不满足不变量：{violations}",
+                violations = violations.join("；")
+            )),
+        }
+    }
+}
+
+impl IntoResponse for FlagApiError {
+    fn into_response(self) -> Response {
+        let mut body = serde_json::Map::new();
+        body.insert("error".to_string(), Value::from(self.code));
+        body.insert("message".to_string(), Value::from(self.message));
+        if let Some(allowed) = self.allowed {
+            body.insert("allowed".to_string(), Value::from(allowed));
+        }
+        if let Some(config_path) = self.config_path {
+            body.insert("config_path".to_string(), Value::from(config_path));
+        }
+        (self.status, Json(Value::Object(body))).into_response()
+    }
+}
+
+fn resolve_key(key: &str) -> Result<FlagKey, FlagApiError> {
+    FlagKey::from_key(key).ok_or_else(|| FlagApiError::unknown(key))
+}
+
+/// 安全边界（PLAN §8.7）：`flags.allow_remote=false` 时写端点只接受 loopback。
+///
+/// 取不到 peer 地址（没有 connect info）按失败关闭处理，而不是默认放行。
+fn authorize_write(peer: Option<SocketAddr>, flags: &Flags) -> Result<(), FlagApiError> {
+    if flags.get(FlagKey::AllowRemote).as_bool().unwrap_or(false) {
+        return Ok(());
+    }
+    match peer {
+        Some(addr) if addr.ip().is_loopback() => Ok(()),
+        other => Err(FlagApiError::local_only(other)),
+    }
+}
+
+fn set_body_value(key: &str, body: &[u8]) -> Result<Value, FlagApiError> {
+    if body.is_empty() {
+        return Err(FlagApiError::invalid_body(format!(
+            "flag `{key}` 的请求体为空：需要形如 {{\"value\": ...}} 的 JSON"
+        )));
+    }
+    let parsed: Value = serde_json::from_slice(body).map_err(|error| {
+        FlagApiError::invalid_body(format!(
+            "flag `{key}` 的请求体必须是 JSON（形如 {{\"value\": ...}}）：{error}"
+        ))
+    })?;
+    parsed.get("value").cloned().ok_or_else(|| {
+        FlagApiError::invalid_body(format!(
+            "flag `{key}` 的请求体缺少 value 字段（形如 {{\"value\": ...}}）"
+        ))
+    })
+}
+
+// ---- 只读端点 ----
+
+async fn flags_list(
+    State(worker): State<Arc<Executor>>,
+    Extension(state): Extension<FlagState>,
+) -> Result<Json<Value>, FlagApiError> {
+    let registration = worker
+        .registration()
+        .await
+        .map_err(|error| FlagApiError::internal(error.1))?;
+    let flags = state.lock()?;
+    Ok(Json(json!({
+        "worker_id": registration.worker_id,
+        "instance_id": registration.instance_id,
+        "flags": flags.all().iter().map(|flag| flag.to_json()).collect::<Vec<_>>(),
+    })))
+}
+
+async fn flag_show(
+    Extension(state): Extension<FlagState>,
+    Path(key): Path<String>,
+) -> Result<Json<Value>, FlagApiError> {
+    let flags = state.lock()?;
+    let flag = flags
+        .get_by_key(&key)
+        .ok_or_else(|| FlagApiError::unknown(&key))?;
+    Ok(Json(flag.to_json()))
+}
+
+#[derive(Deserialize, Default)]
+struct AuditQuery {
+    limit: Option<usize>,
+}
+
+async fn flags_audit(
+    State(worker): State<Arc<Executor>>,
+    Query(query): Query<AuditQuery>,
+) -> Result<Json<Value>, FlagApiError> {
+    let limit = query.limit.unwrap_or(50).clamp(1, 1000);
+    let entries = crate::flags::read_audit(worker.data_dir(), limit)?;
+    Ok(Json(json!({
+        "limit": limit,
+        "count": entries.len(),
+        "entries": entries,
+    })))
+}
+
+// ---- 写端点 ----
+
+async fn flag_set(
+    Extension(state): Extension<FlagState>,
+    Path(key): Path<String>,
+    PeerAddr(peer): PeerAddr,
+    body: Bytes,
+) -> Result<Json<Value>, FlagApiError> {
+    let flag_key = resolve_key(&key)?;
+    let value = set_body_value(&key, &body)?;
+    let mut flags = state.lock()?;
+    authorize_write(peer, &flags)?;
+    let remote = peer.map(|addr| addr.to_string());
+    let new_value = flags.set_runtime_audited(flag_key, value, &now(), remote.as_deref())?;
+    let source = flags.get(flag_key).source().as_str();
+    Ok(Json(json!({
+        "key": key,
+        "value": new_value,
+        "source": source,
+        "applies": "immediate",
+    })))
+}
+
+async fn flag_unset(
+    Extension(state): Extension<FlagState>,
+    Path(key): Path<String>,
+    PeerAddr(peer): PeerAddr,
+) -> Result<Json<Value>, FlagApiError> {
+    let flag_key = resolve_key(&key)?;
+    let mut flags = state.lock()?;
+    authorize_write(peer, &flags)?;
+    let removed = flags.has_runtime_override(flag_key);
+    let remote = peer.map(|addr| addr.to_string());
+    let new_value = flags.clear_runtime_audited(flag_key, &now(), remote.as_deref())?;
+    let source = flags.get(flag_key).source().as_str();
+    Ok(Json(json!({
+        "key": key,
+        "value": new_value,
+        "source": source,
+        "applies": "immediate",
+        "removed": removed,
+    })))
+}
+
+// ---------------------------------------------------------------------------
+// 既有路由
+// ---------------------------------------------------------------------------
 
 async fn healthz() -> Json<serde_json::Value> {
     Json(json!({"ok":true,"service":"rvbench-worker","protocol_version":"1.0.0"}))
@@ -145,15 +533,4 @@ async fn leaderboard(
     Query(query): Query<LeaderboardQuery>,
 ) -> Result<Json<LeaderboardPage>, ApiError> {
     Ok(Json(worker.console().leaderboard(query)?))
-}
-
-/// `/flags` 占位：路由先挂上，行为在 W51（Phase 5.2）替换。
-async fn flags_placeholder() -> impl IntoResponse {
-    (
-        StatusCode::NOT_IMPLEMENTED,
-        Json(json!({
-            "error": "not implemented",
-            "note": "GET/POST/DELETE /flags is mounted as a reserved route; W51 installs the flag endpoints here",
-        })),
-    )
 }
