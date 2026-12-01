@@ -1,0 +1,204 @@
+#!/bin/sh
+# W95 · 新 worker 端到端 smoke（本地 host 或 K3 板内原生构建）。
+#
+# 用法：
+#   tools/e2e-smoke.sh local                  # 本机 aarch64 host：构建 + 18802 起实例 + 跑一个 add 作业
+#   tools/e2e-smoke.sh board [PORT] [OUTDIR]  # K3 板内原生构建 + 18802 起临时实例 + 跑一个 add 作业
+#
+# 约束（PLAN §18.3）：
+#   - 板端用**板内原生构建**，不做交叉编译；
+#   - 不动生产 worker 与 /opt/rvbench-v2；旧 worker 已 stop+disable，18801 空闲，候选实例用 18802；
+#   - 板端产物与日志全在 /tmp/dsh-e2e-* 下，结束即清理（保留 OUTDIR 里的摘要）。
+#
+# 退出码：0 全绿；1 有步骤失败；2 用法/环境不满足。
+set -eu
+
+MODE=${1:-local}
+PORT=${2:-18802}
+cd "$(dirname "$0")/.."
+REPO=$(pwd)
+STAMP=$(date +%Y%m%d-%H%M%S)
+
+BOARD_HOST=${BOARD_HOST:-rvbench-c4y-worker-k3-32g}
+
+say()  { printf '%s\n' "$*"; }
+step() { printf '\n=== %s ===\n' "$*"; }
+die()  { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
+
+need() { command -v "$1" >/dev/null 2>&1 || die "缺少命令 $1"; }
+
+# 生成新格式配置（board.chip；manager:null 直连；独立 data_dir）。
+write_config() { # $1 = 输出路径, $2 = data_dir, $3 = listen, $4 = url, $5 = worker_id
+    cat > "$1" <<EOF
+{
+  "listen": "$3",
+  "url": "$4",
+  "worker_id": "$5",
+  "board_id": "K3-1-32G",
+  "data_dir": "$2",
+  "kinds": ["func", "correctness", "performance"],
+  "delivery": "pull",
+  "manager": null,
+  "board": {
+    "chip": "spacemit-k3",
+    "ai_thread": true
+  },
+  "hw": {
+    "enabled": true,
+    "samples": 3,
+    "repeat_above_ms": 5000,
+    "budget_ms": 120000,
+    "timeout_secs": 300
+  },
+  "llvm": {
+    "cc": "gcc"
+  }
+}
+EOF
+}
+
+JOB_BODY='{"backend":"k3","runtime":"llvm","kind":"performance","op":"add","shape":[4096],"dtype":"float32","seed":42,"warmup":3,"repetitions":10,"timeout_secs":180}'
+
+run_smoke() { # $1 = 输出目录, $2 = 二进制, $3 = config, $4 = 工作目录标记
+    OUT=$1
+    BIN=$2
+    CONFIG=$3
+    mkdir -p "$OUT"
+    say "output: $OUT"
+
+    step "1. 启动候选实例（端口 $PORT，manager:null）"
+    ( "$BIN" run --config "$CONFIG" >"$OUT/worker.log" 2>&1 & echo $! >"$OUT/worker.pid" )
+    PID=$(cat "$OUT/worker.pid")
+    say "pid=$PID log=$OUT/worker.log"
+    STOP="kill -TERM $PID 2>/dev/null || true"
+    trap "$STOP; exit 1" INT TERM
+
+    step "2. GET /healthz"
+    ok=0
+    for _ in $(seq 1 120); do
+        if curl -fsS "http://127.0.0.1:$PORT/healthz" -o "$OUT/healthz.json" 2>/dev/null; then ok=1; break; fi
+        if ! kill -0 "$PID" 2>/dev/null; then
+            say "worker 进程已退出，日志尾部："; tail -40 "$OUT/worker.log" || true
+            die "worker 启动失败"
+        fi
+        sleep 0.5
+    done
+    [ "$ok" = 1 ] || { tail -40 "$OUT/worker.log" || true; die "healthz 超时"; }
+    say "ok: $(cat "$OUT/healthz.json")"
+
+    step "3. GET /capabilities"
+    curl -fsS "http://127.0.0.1:$PORT/capabilities" -o "$OUT/capabilities.json"
+    python3 - "$OUT/capabilities.json" <<'PY'
+import json,sys
+c=json.load(open(sys.argv[1]))
+assert c.get("backend")=="k3", f"backend != k3: {c.get('backend')}"
+assert c.get("board_id"), "board_id missing"
+rs=c.get("runtimes") or []
+assert rs, "runtimes[] empty"
+ids=[r.get("id") for r in rs]
+print("backend =", c["backend"])
+print("board_id =", c["board_id"])
+print("runtimes =", ids)
+assert "llvm" in ids, f"llvm runtime missing: {ids}"
+PY
+
+    step "4. POST /jobs（native-c add performance）"
+    curl -fsS -X POST "http://127.0.0.1:$PORT/jobs" \
+        -H 'content-type: application/json' -d "$JOB_BODY" -o "$OUT/job-submitted.json"
+    JOB=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["job_id"])' "$OUT/job-submitted.json")
+    say "job_id=$JOB"
+    say "等待终态（最多 300s）..."
+    for _ in $(seq 1 60); do
+        curl -fsS "http://127.0.0.1:$PORT/jobs/$JOB?wait=5" -o "$OUT/job.json"
+        STATE=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["state"])' "$OUT/job.json")
+        say "  state=$STATE"
+        case "$STATE" in
+            queued|running) sleep 1 ;;
+            *) break ;;
+        esac
+    done
+
+    step "5. 校验作业结果"
+    python3 - "$OUT/job.json" <<'PY'
+import json,statistics,sys
+j=json.load(open(sys.argv[1]))
+assert j["state"]=="done", f"state={j['state']} error={j.get('error')}"
+e=j.get("evaluation") or {}
+d=e.get("details") or {}
+assert d.get("correct") is True, f"correct={d.get('correct')}"
+samples=[s for s in (d.get("samples_ms") or []) if isinstance(s,(int,float))]
+assert samples, "samples_ms missing"
+print("state    =", j["state"])
+print("correct  =", d["correct"])
+print("samples  =", [round(s,4) for s in samples])
+print("median_ms=", round(statistics.median(samples),4))
+hw=j.get("evaluation",{}).get("hardware")
+reason=(d.get("hardware_reason") or "")
+print("hardware =", "collected" if hw else f"not collected ({reason or 'n/a'})")
+PY
+
+    step "6. 停止候选实例"
+    kill -TERM "$PID" 2>/dev/null || true
+    for _ in $(seq 1 20); do kill -0 "$PID" 2>/dev/null || break; sleep 0.25; done
+    kill -KILL "$PID" 2>/dev/null || true
+    trap - INT TERM
+    say "已停止 pid=$PID"
+}
+
+case "$MODE" in
+local)
+    need cargo; need curl; need python3
+    step "构建（host 原生）"
+    cargo build -p rvbench-worker-spacemit
+    OUT=$REPO/target/e2e-smoke-local-$STAMP
+    DATA=$OUT/worker-data
+    mkdir -p "$DATA"
+    write_config "$OUT/config.json" "$DATA" "127.0.0.1:$PORT" "http://127.0.0.1:$PORT" "rvbench-worker-k3-1-e2e"
+    run_smoke "$OUT" "$REPO/target/debug/rvbench-worker-spacemit" "$OUT/config.json" local
+    say ""
+    say "PASS: local e2e（产物在 $OUT）"
+    ;;
+board)
+    need ssh; need scp; need tar
+    REMOTE=/tmp/dsh-e2e-$STAMP
+    step "0. 打包源码并同步到板（$BOARD_HOST:$REMOTE）"
+    TARBALL=/tmp/dsh-e2e-$STAMP.tgz
+    tar czf "$TARBALL" --exclude=./target --exclude=./.git .
+    scp -q "$TARBALL" "$BOARD_HOST:$REMOTE.tgz"
+    ssh -o BatchMode=yes "$BOARD_HOST" "set -e
+        rm -rf $REMOTE && mkdir -p $REMOTE
+        tar xzf $REMOTE.tgz -C $REMOTE
+        export PATH=\$HOME/.cargo/bin:\$PATH
+        cd $REMOTE
+        echo '=== 板内原生构建（不是交叉编译）==='
+        cargo build -p rvbench-worker-spacemit
+        mkdir -p $REMOTE/out $REMOTE/worker-data
+    "
+    step "1. 写新格式配置"
+    write_config /tmp/dsh-e2e-config-$STAMP.json "$REMOTE/worker-data" "0.0.0.0:$PORT" "http://rvbench-worker-k3-1-32g:$PORT" "rvbench-worker-k3-1-e2e"
+    scp -q /tmp/dsh-e2e-config-$STAMP.json "$BOARD_HOST:$REMOTE/config.json"
+    step "2. 在板上跑 smoke"
+    ssh -o BatchMode=yes "$BOARD_HOST" "set -e
+        cd $REMOTE
+        sh tools/e2e-smoke.sh run-on-board $PORT
+    "
+    step "3. 拉回产物并清理板端"
+    OUT=$REPO/target/e2e-smoke-board-$STAMP
+    mkdir -p "$OUT"
+    scp -q -r "$BOARD_HOST:$REMOTE/out/." "$OUT/" || true
+    ssh -o BatchMode=yes "$BOARD_HOST" "rm -rf $REMOTE $REMOTE.tgz" || true
+    rm -f "$TARBALL" /tmp/dsh-e2e-config-$STAMP.json
+    say "PASS: board e2e（产物在 $OUT）"
+    ;;
+run-on-board)
+    # 板内子命令：由 board 模式通过 ssh 调用；复用本脚本的 run_smoke。
+    need curl; need python3
+    [ -x "target/debug/rvbench-worker-spacemit" ] || die "二进制不存在：target/debug/rvbench-worker-spacemit"
+    mkdir -p out
+    run_smoke "$(pwd)/out" "$(pwd)/target/debug/rvbench-worker-spacemit" "$(pwd)/config.json" run-on-board
+    ;;
+*)
+    say "usage: $0 [local|board] [PORT]"
+    exit 2
+    ;;
+esac
