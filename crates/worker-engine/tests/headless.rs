@@ -182,7 +182,7 @@ fn build_worker(data: &Scratch) -> rvbench_worker_engine::HeadlessWorker {
         Box::new(FakeMetal::new()),
         vec![Box::new(FakeProvider::triton())],
     )
-    .build()
+    .build_headless()
     .expect("fake metal + fake provider must build headless")
 }
 
@@ -310,7 +310,7 @@ fn attach_skips_disabled_capture() {
         Box::new(FakeMetal::new()),
         vec![Box::new(FakeProvider::triton())],
     )
-    .build()
+    .build_headless()
     .expect("builds with capture disabled");
     let request = sample_request("fake-runtime");
     let prepared = worker
@@ -341,7 +341,7 @@ fn attach_reports_a_reason_when_capture_fails_without_failing_the_job() {
         Box::new(FailingCaptureMetal(FakeMetal::new())),
         vec![Box::new(FakeProvider::triton())],
     )
-    .build()
+    .build_headless()
     .expect("builds with a failing capture");
     let request = sample_request("fake-runtime");
     let prepared = worker
@@ -377,7 +377,7 @@ fn providers_with_unmet_requirements_are_declared_unavailable() {
         Box::new(FakeMetal::new()),
         vec![Box::new(FakeProvider::triton()), Box::new(unmet)],
     )
-    .build()
+    .build_headless()
     .expect("one usable runtime is enough");
 
     assert_eq!(worker.catalogue.runtimes.len(), 2);
@@ -407,7 +407,7 @@ fn builder_requires_a_wire_backend() {
         Box::new(NoWireMetal(FakeMetal::new())),
         vec![Box::new(FakeProvider::triton())],
     )
-    .build() else {
+    .build_headless() else {
         panic!("a metal without a wire backend must not build");
     };
     let message = format!("{error:#}");
@@ -417,8 +417,8 @@ fn builder_requires_a_wire_backend() {
 #[test]
 fn builder_rejects_a_deployment_without_installed_runtimes() {
     let data = Scratch::new("empty");
-    let Err(error) =
-        WorkerBuilder::new(test_config(&data), Box::new(FakeMetal::new()), Vec::new()).build()
+    let Err(error) = WorkerBuilder::new(test_config(&data), Box::new(FakeMetal::new()), Vec::new())
+        .build_headless()
     else {
         panic!("a deployment without providers must not build");
     };
@@ -433,7 +433,7 @@ fn builder_requires_a_data_dir() {
         Box::new(FakeMetal::new()),
         vec![Box::new(FakeProvider::triton())],
     )
-    .build() else {
+    .build_headless() else {
         panic!("headless assembly needs a data_dir");
     };
     let message = format!("{error:#}");
