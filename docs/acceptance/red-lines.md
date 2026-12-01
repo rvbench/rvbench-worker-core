@@ -78,11 +78,11 @@
 
 | 项 | 状态 | 说明 |
 | --- | --- | --- |
-| ~~W71 Track C~~ | ✅ **已完成（2026-12-01）** | worker-core `24adc2d`（C1/C2/C4，wire 1.4.0）+ manager `86c3589`（C3）；`/capabilities` runtimes=[`llvm`]；本地与板端 E2E 复跑通过；manager 99 测试绿。跨仓仅剩 `rvbench-protocol` rev bump（见下） |
+| ~~W71 Track C~~ | ✅ **已完成（2026-12-01）** | worker-core `4ae4f49`（C1/C2/C4，wire 1.4.0）+ manager `86c3589`（C3）；`/capabilities` runtimes=[`llvm`]；本地与板端 E2E 复跑通过；manager 99 测试绿。跨仓仅剩 `rvbench-protocol` rev bump（见下） |
 | W80 riscv64 交叉编译 / release 流水线 | 🚫 移出本轮（TICKETS §4.1 D2） | 板端产物由 W95 板内原生构建产出 |
 | W81 fork 双向 merge 演练 | 🚫 移出本轮（§4.1 D3） | `check-vendor-scope.sh` 只作静态检查 |
 | D4 部署/发布/旧仓退役 | 🚫 移出本轮（§4.1 D4） | 不产出 systemd unit 切换清单/发布说明 |
-| manager 仓 `rvbench-protocol` rev bump | ⏳ 待用户执行 | 本环境无 GitHub 凭据；manager 侧 W70/W71 代码已就绪（`5dd3974`、`403e1ef`、`86c3589`），wire 侧（本仓 `fbd8d98`、`24adc2d`）已提交。bump 前 pinned 协议对"未显式指定 runtime 的请求"仍推导旧默认值，投影仍带 `implementation` 字段；bump 后自动消失 |
+| manager 仓 `rvbench-protocol` rev bump | ⏳ 待用户执行 | 本环境无 GitHub 凭据；manager 侧 W70/W71 代码已就绪（`5dd3974`、`403e1ef`、`86c3589`），wire 侧（本仓 `fbd8d98`、`4ae4f49`）已提交。bump 前 pinned 协议对"未显式指定 runtime 的请求"仍推导旧默认值，投影仍带 `implementation` 字段；bump 后自动消失 |
 | `CODEOWNERS` 真实 handle / 14 条 flag owner 人名 | ⏳ 用户提供 | 占位符现状已在文档标注（G0 未拍板项） |
 | 14 条 flag 的 runtime 热更新执行面 | ⚠️ 已知缺口 | `/flags` 可设置并落盘（F4/F5/F6 成立），但 `Executor` 的 `ExecutionLimits` 在 build 期快照，运行中 executor 不热切换（PLAN §8.3 的已知缺口，需后续把 executor 接共享 Flags） |
 | 硬件计数器采集 | ⚠️ 已知现状 | `perf stat` 在 K3 上 taskset 亲和力 EINVAL（与基线一致）；PLAN §18 下不阻塞 |
