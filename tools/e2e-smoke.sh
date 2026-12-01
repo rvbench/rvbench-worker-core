@@ -57,9 +57,9 @@ write_config() { # $1 = 输出路径, $2 = data_dir, $3 = listen, $4 = url, $5 =
 EOF
 }
 
-JOB_BODY='{"backend":"k3","implementation":"native-c","kind":"performance","op":"add","shape":[4096],"dtype":"float32","seed":42,"warmup":3,"repetitions":10,"timeout_secs":180}'
+JOB_BODY=${E2E_JOB_BODY:-'{"backend":"k3","implementation":"native-c","kind":"performance","op":"add","shape":[4096],"dtype":"float32","seed":42,"warmup":3,"repetitions":10,"timeout_secs":180}'}
 
-run_smoke() { # $1 = 输出目录, $2 = 二进制, $3 = config, $4 = 工作目录标记
+run_smoke() { # $1 = 输出目录, $2 = 二进制, $3 = config, $4 = job body JSON
     OUT=$1
     BIN=$2
     CONFIG=$3
@@ -156,7 +156,7 @@ local)
     DATA=$OUT/worker-data
     mkdir -p "$DATA"
     write_config "$OUT/config.json" "$DATA" "127.0.0.1:$PORT" "http://127.0.0.1:$PORT" "rvbench-worker-k3-1-e2e" false
-    run_smoke "$OUT" "$REPO/target/debug/rvbench-worker-spacemit" "$OUT/config.json" local
+    run_smoke "$OUT" "$REPO/target/debug/rvbench-worker-spacemit" "$OUT/config.json" "$JOB_BODY"
     say ""
     say "PASS: local e2e（产物在 $OUT）"
     ;;
@@ -201,7 +201,7 @@ board)
     ssh -n $SSH_OPTS "$BOARD_HOST" "set -e
         export PATH=\$HOME/.cargo/bin:\$PATH
         cd $REMOTE
-        sh tools/e2e-smoke.sh run-on-board $PORT
+        E2E_JOB_BODY='$JOB_BODY' sh tools/e2e-smoke.sh run-on-board $PORT
     " 2>&1 | tee "$REPO/target/e2e-board-$STAMP.log"
     step "4. 拉回产物并清理板端"
     OUT=$REPO/target/e2e-smoke-board-$STAMP
@@ -217,7 +217,7 @@ run-on-board)
     need curl; need python3
     [ -x "target/debug/rvbench-worker-spacemit" ] || die "二进制不存在：target/debug/rvbench-worker-spacemit"
     mkdir -p out
-    run_smoke "$(pwd)/out" "$(pwd)/target/debug/rvbench-worker-spacemit" "$(pwd)/config.json" run-on-board
+    run_smoke "$(pwd)/out" "$(pwd)/target/debug/rvbench-worker-spacemit" "$(pwd)/config.json" "$JOB_BODY"
     ;;
 *)
     say "usage: $0 [local|board] [PORT]"
