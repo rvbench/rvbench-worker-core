@@ -37,9 +37,10 @@ pub fn profile(identity: &'static ChipDescriptor, config: &SpacemitBoardConfig) 
         .and_then(parse_cpus)
         .unwrap_or_else(|| (0..all_cpus() as i64).collect());
     // 旧 hardware.rs 的 `child` 语义：只有真的会绑核时才声明 affinity（cpus 或 ai_thread）。
-    let affinity = (configured.is_some() || config.ai_thread).then(|| AffinityDecl {
+    let ai_thread = config.ai_thread.unwrap_or(false);
+    let affinity = (configured.is_some() || ai_thread).then(|| AffinityDecl {
         cluster: Some("cpu".to_string()),
-        ai_thread: config.ai_thread,
+        ai_thread,
     });
     BoardProfile {
         identity,
@@ -153,7 +154,7 @@ mod tests {
     fn ai_thread_from_config_is_declared_on_the_execution_set() {
         let config = SpacemitBoardConfig {
             cpus: Some("0-3".to_string()),
-            ai_thread: true,
+            ai_thread: Some(true),
             ..SpacemitBoardConfig::default()
         };
         let profile = profile(&TEST_CHIP, &config);
