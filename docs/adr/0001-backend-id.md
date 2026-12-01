@@ -116,10 +116,10 @@ B 的 schema 草案（示意，不是最终文件）：
 ## 不做什么
 
 - **不为 K3 改 `BackendId`**。K3 用现有枚举即可，不要为了"未来可能"把 K3 拖进 contract 评审。
-- **不把 wire 侧改动混进 Phase 0–6**。manager 侧数据驱动已随本轮（W70 action）落地；`BackendId` 类型、generated、CLI 的改动属于独立的 "identity v2" 安静窗口，不在 Phase 0–6 内。
+- ~~不把 wire 侧改动混进 Phase 0–6~~：W70 已在独立的 "identity v2" 窗口落地 wire 侧（本 ADR §wire 侧落地记录）；Phase 0–6 的提交历史仍保持不混杂。
 - 不引入动态注册或 vendor 自报 backend；wire 取值仍由 contract 定义。
-- 不顺手改 `ChipId` 与 runtime id（后者属于 Track C，见 PLAN §9.2）。
-- 不改变 `KernelImplementation` 的 deprecated 映射；它与本 ADR 正交。
+- 不顺手改 `ChipId`；runtime id 属 Track C（W71，见下）。
+- ~~不改变 `KernelImplementation` 的 deprecated 映射~~：C4（W71 Track C）已随同批删除整条轴，见下。
 
 ## wire 侧落地记录（2026-12-01，W70 后半）
 
@@ -136,11 +136,29 @@ B 的 schema 草案（示意，不是最终文件）：
 
 **未做**：manager 仓的 `rvbench-protocol` rev 升级（跨仓、需 push/pull 由用户代执行）；managers 侧数据驱动代码已就绪（W70 前半，manager 仓 commit `5dd3974`）。
 
+## Track C 落地记录（2026-12-01，W71）
+
+W71 把 identity v2 的后半（runtime id 统一 + C4）落地：
+
+| C | 内容 | 状态 |
+| --- | --- | --- |
+| C1 | contract：`RUNTIME_LLVM="llvm"` / `RUNTIME_TRITON="triton"`；`default_runtime(backend)` 直接返回 runtime id（k3→triton，其余→llvm）；`runtime_ref` 缺省用它 | ✅ |
+| C2 | vendor：配置块 `ep`→`llvm`、`EpConfig`→`LlvmConfig`、模块 `providers/ep.rs`→`providers/llvm.rs`（Phase 1 已完成）；wire id 缺省切到 `llvm`；旧 `ep` / 顶层 `backend` 配置块**启动失败并提示** | ✅ |
+| C3 | manager：删 `canonical_runtime` 别名表与 `environment.implementations` 回退；能力矩阵/展示按 runtime id（未知 id 原样展示并标记）；MCP 参数改 `runtime`（pattern + examples） | ✅（manager commit `86c3589`） |
+| C4 | 删除 `KernelImplementation` 轴：`JobRequest.implementation` / `ResultEntry.implementation` / `RankingGroup.implementation` / `default_implementation` / `runtime_of_implementation` / `RuntimeProvider::implementation()`；console 分组/结果轴改为 `runtime`（`RuntimeStamp`）；wire 1.4.0 | ✅ |
+
+**红线 7**：W70（BackendId 开放）+ W71（runtime id 切换 + C4）都是红线 7 明文允许的 "Track B/C 除外" 变更；
+`k1`/`k3` 的 `backend` 序列化逐字节不变。**无别名、无双读、无历史迁移**（D4）。
+
+**跨仓依赖**：manager 仓仍钉旧 `rvbench-protocol` rev，pinned 协议里 `runtime_ref()` 对"未显式指定 runtime 的请求"仍推导旧默认值；
+**用户 bump rev 后**自动切换为 `llvm`/`triton`（窗口期客户端应显式指定 runtime）。
+
 ## 何时回到本 ADR
 
 | 触发条件 | 动作 |
 | --- | --- |
-| wire 侧开始 identity v2 | 按上面 6 步清单落地 contract / generated / CLI（第 1/2/4 步）；落地后回写本 ADR 的「manager 侧落地记录」为全链路完成 |
-| C4（`KernelImplementation` 轴删除）排期确定 | 删除 manager 的 `canonical_runtime` 旧值映射与 `environment.implementations` 回退，更新本 ADR |
+| ~~wire 侧开始 identity v2~~ | ✅ 已完成（W70：contract `BackendId` 开放字符串，wire 1.3.0） |
+| ~~C4（`KernelImplementation` 轴删除）~~ | ✅ 已完成（W71 Track C，wire 1.4.0；manager `86c3589`） |
+| protocol rev 升级到含 W70/W71 的版本 | 用户 push 协议仓并 bump manager 的 `rvbench-protocol` rev；之后 manager 才能消费 `ResultEntry.runtime` 与开放 backend 的新取值 |
 | 新芯片上线 | 先升 manager，再放芯片；旧 manager 对未知字符串返回 `BACKEND_MISMATCH`（显式失败，不会误判） |
 | 需要收紧开放集合 | 本 ADR 已选开放，不回退为闭集；用 manager 的 `REJECTED_BACKENDS` 运维黑名单显式拒绝已知坏值 |
