@@ -18,3 +18,7 @@ rvbench-metal-interface = { path = "../metal-interface" }
 rvbench-runtime-interface = { path = "../runtime-interface" }
 rvbench-worker-contract = { path = "../worker-contract" }
 rvbench-worker-engine = { path = "../worker-engine" }
+
+[dev-dependencies]
+# W52 的 flags CLI 集成测试用临时 data_dir / 配置文件。
+tempfile = "3"
