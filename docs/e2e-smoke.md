@@ -114,3 +114,14 @@ E2E_SOURCE=head E2E_JOB_BODY='{"backend":"k3","implementation":"native-c","kind"
 | runtime id 仍是 `spacemit-ep` | Q9 口径：Phase 1 只改代码内命名（模块 `providers/llvm.rs`），wire runtime id 留到 Track C（W71）一次切换为 `llvm` |
 | 旧 worker | 已 stop+disable；本文件所有步骤都没有触碰 `/opt/rvbench-v2` |
 | 板端工具链 | 板端 rust 1.100.1 与 `rust-toolchain.toml` 一致；crates 走 aliyun 镜像（`~/.cargo/config.toml`） |
+
+## 7. 复跑记录
+
+| 时间 | 源码 | 目的 | 结果 |
+| --- | --- | --- | --- |
+| 2026-12-01 13:05–13:12 | HEAD（W40 前） | W95 首次收工门 | ✅ median 0.001334 ms（shape=[4096]） |
+| 2026-12-01 13:13–13:20 | HEAD | 参考对照（shape=[1024,1024]） | ✅ median 0.7530 ms vs 基线 0.7578（−0.6%） |
+| 2026-12-01 14:06–14:20 | HEAD（**W70 wire 侧 `BackendId` 开放字符串之后**） | 确认 wire 变更后新 worker 仍跑通 | ✅ `backend=k3`、`runtimes=["spacemit-ep"]`、`state=done`、`correct=true`、median 0.0014 ms；`hardware_reason` 与基线一致 |
+
+最后一次复跑证明：**W70 把 `BackendId` 从闭集枚举改成开放字符串之后，K3 板内原生构建与端到端作业仍然跑通**
+（`backend="k3"` 的序列化逐字节不变，见 `crates/worker-contract/tests/backend_id_axis.rs`）。
