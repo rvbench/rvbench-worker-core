@@ -161,35 +161,55 @@ local)
     say "PASS: local e2e（产物在 $OUT）"
     ;;
 board)
-    need ssh; need scp; need tar
+    need ssh; need tar; need split
+    # 本环境（Tailscale）上 ssh 单次 stdin 超过 ~400KB 会卡死，所以：
+    #   1) 源码先打成本地 tar.gz，只排除 target/.git（--exclude 必须写 'target'，写 './target' 匹配不到）；
+    #   2) 按 256KB 分块用独立的 ssh 会话 append 到板端文件，再在板端解包；
+    #   3) 产物回收同理（产物很小，一次 cat 即可）。
+    SSH_OPTS="-o BatchMode=yes -o ConnectTimeout=15"
     REMOTE=/tmp/dsh-e2e-$STAMP
-    step "0. 打包源码并同步到板（$BOARD_HOST:$REMOTE）"
     TARBALL=/tmp/dsh-e2e-$STAMP.tgz
-    tar czf "$TARBALL" --exclude=./target --exclude=./.git .
-    scp -q "$TARBALL" "$BOARD_HOST:$REMOTE.tgz"
-    ssh -o BatchMode=yes "$BOARD_HOST" "set -e
-        rm -rf $REMOTE && mkdir -p $REMOTE
-        tar xzf $REMOTE.tgz -C $REMOTE
+    step "0. 打包源码（排除 target/.git）并分块同步到板（$BOARD_HOST:$REMOTE）"
+    if [ "${E2E_SOURCE:-worktree}" = "head" ]; then
+        # 可复现：只打已提交的 HEAD（不含其他并行 agent 的在飞改动）
+        git archive --format=tar.gz -o "$TARBALL" HEAD
+    else
+        tar czf "$TARBALL" --exclude='target' --exclude='.git' .
+    fi
+    say "源码包: $(wc -c <"$TARBALL") bytes (source=${E2E_SOURCE:-worktree})"
+    ssh -n $SSH_OPTS "$BOARD_HOST" "rm -rf $REMOTE $REMOTE.tgz && mkdir -p $REMOTE"
+    split -b 262144 "$TARBALL" "/tmp/dsh-e2e-$STAMP.part."
+    parts=0
+    for part in "/tmp/dsh-e2e-$STAMP.part."*; do
+        ssh $SSH_OPTS "$BOARD_HOST" "cat >> $REMOTE.tgz" < "$part" || die "分块上传失败: $part"
+        parts=$((parts + 1))
+    done
+    rm -f "/tmp/dsh-e2e-$STAMP.part."* "$TARBALL"
+    say "已上传 $parts 块"
+    ssh -n $SSH_OPTS "$BOARD_HOST" "set -e; tar xzf $REMOTE.tgz -C $REMOTE && rm -f $REMOTE.tgz && echo EXTRACTED"
+    step "1. 板内原生构建（不是交叉编译）"
+    ssh -n $SSH_OPTS "$BOARD_HOST" "set -e
         export PATH=\$HOME/.cargo/bin:\$PATH
         cd $REMOTE
-        echo '=== 板内原生构建（不是交叉编译）==='
         cargo build -p rvbench-worker-spacemit
         mkdir -p $REMOTE/out $REMOTE/worker-data
     "
-    step "1. 写新格式配置"
+    step "2. 写新格式配置"
     write_config /tmp/dsh-e2e-config-$STAMP.json "$REMOTE/worker-data" "0.0.0.0:$PORT" "http://rvbench-worker-k3-1-32g:$PORT" "rvbench-worker-k3-1-e2e" true
-    scp -q /tmp/dsh-e2e-config-$STAMP.json "$BOARD_HOST:$REMOTE/config.json"
-    step "2. 在板上跑 smoke"
-    ssh -o BatchMode=yes "$BOARD_HOST" "set -e
+    ssh $SSH_OPTS "$BOARD_HOST" "cat > $REMOTE/config.json" < /tmp/dsh-e2e-config-$STAMP.json
+    step "3. 在板上跑 smoke"
+    ssh -n $SSH_OPTS "$BOARD_HOST" "set -e
+        export PATH=\$HOME/.cargo/bin:\$PATH
         cd $REMOTE
         sh tools/e2e-smoke.sh run-on-board $PORT
-    "
-    step "3. 拉回产物并清理板端"
+    " 2>&1 | tee "$REPO/target/e2e-board-$STAMP.log"
+    step "4. 拉回产物并清理板端"
     OUT=$REPO/target/e2e-smoke-board-$STAMP
     mkdir -p "$OUT"
-    scp -q -r "$BOARD_HOST:$REMOTE/out/." "$OUT/" || true
-    ssh -o BatchMode=yes "$BOARD_HOST" "rm -rf $REMOTE $REMOTE.tgz" || true
-    rm -f "$TARBALL" /tmp/dsh-e2e-config-$STAMP.json
+    ssh -n $SSH_OPTS "$BOARD_HOST" "tar czf - -C $REMOTE out" > "$OUT/out.tgz"
+    tar xzf "$OUT/out.tgz" -C "$OUT" && rm -f "$OUT/out.tgz"
+    ssh -n $SSH_OPTS "$BOARD_HOST" "rm -rf $REMOTE" || true
+    rm -f /tmp/dsh-e2e-config-$STAMP.json
     say "PASS: board e2e（产物在 $OUT）"
     ;;
 run-on-board)
