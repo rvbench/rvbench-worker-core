@@ -93,3 +93,25 @@
 - **参考观察 1/2/7/21 已记录**，无意外回退；红线 2 的参考对照偏差 −0.3%（W71 后）/ −0.6%（W70 后）。
 - **E2E 门（§18.3）通过**：K3 板内原生构建 + 18802 实例 + `/healthz` + `/capabilities` + native-c add 作业 `state=done`/`correct=true`。
 - **全部本轮范围内代码 ticket 已完成**：W01/W02/W10/W11/W20/W30/W40/W50/W51/W52/W60/W70/**W71**/W95/W90；仅剩跨仓 `rvbench-protocol` rev bump 与发布动作需用户执行（见 §5）。
+
+
+## 7. FINAL rev4 alpha 落地复验（2026-12-03）
+
+本节取代 §5 中与协议 rev4 相关的挂起项；证据见
+`code_repo/DELIVERY-2026-12-03-runtime-alpha.md` 与 `code_repo/out/{verify,verify-core,alpha-e2e}/`。
+
+| 项 | 结论 |
+|---|---|
+| runtime 边界（FINAL §1.1/§1.6） | ✅ worker-core 已删具体 runtime 实现（vendors/spacemit 只留 chips/metal）；llvm 构建实现在 runtime-spine-runtime，经 RuntimeProvider 注入 worker-spacemit |
+| 红线 3（engine 无厂家名） | ✅ 40a9280 修复测试字符串；check-boundaries.sh all PASS |
+| 红线 5（厂家依赖） | ✅ 已按 FINAL §1.2 更新：允许依赖 runtime 实现 crate（rvbench-runtime-host）；fork 额外修改根 Cargo.toml/Cargo.lock 作为依赖接线（ADR、check-vendor-scope 白名单） |
+| 红线 8（测试数不减） | ✅ 口径变更：worker-core 264 tests（旧 211 中删掉的 llvm provider 测试迁移到 runtime-spine-runtime 42 tests + harness 51 checks；ADR 0003 记录映射） |
+| 红线 10（独立运行） | ✅ 新链路：worker-spacemit R09 L3（build→smoke→measure→perf，120/120 断言）覆盖；worker-core 的 `tools/e2e-smoke.sh` 对旧链路 SKIP 并在 docs/e2e-smoke.md 置顶说明 |
+| 红线 21（fork 不夹带核心改动） | ✅ check-vendor-scope 只允许 vendors/spacemit + 根 Cargo.toml/Cargo.lock（依赖接线）+ 自举例外；其余核心改动走上游 merge |
+| K3 计数器 EINVAL 已知现状 | ✅ 本协议链路已恢复：A100 capture_plan + ai_thread 采集到 11/12 主事件（stalled_cycles_frontend 不支持、带 reason；不补 0），见 PHASE2B |
+| flag 热更新缺口 / CODEOWNERS 占位 | ⏳ 与本协议无关，保持原状 |
+| manager rvbench-protocol rev bump | ✅ 已 bump 到 worker-core 4ae4f49（wire 1.4.0，package 改名 rvbench-worker-contract） |
+
+alpha 已知缺口（0.1.0 处理）：运行中 cancel 未实现（仅 queued 可取消，RunFailureKind::Cancel 预留）；
+env digest 按 FINAL §6.2 只做快检（安装器/xtask 保证）；triton 0.2 未做。
+
