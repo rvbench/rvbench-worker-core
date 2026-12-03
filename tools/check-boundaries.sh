@@ -82,7 +82,12 @@ check_deps() {
         ok "engine has no vendor dependency"
     fi
 
-    # 红线 5：厂家只依赖 cli + 自己的 provider
+    # 红线 5：厂家只依赖 cli + 自己的 provider + runtime 实现 crate
+    #
+    # FINAL-2026-12-03 §1.2：可运行组合 = worker-spacemit + runtime-spine-runtime；
+    # 厂家通过注入 Box<dyn RuntimeProvider> 使用 runtime 实现，因此允许依赖
+    # rvbench-runtime-host（以及未来的 rvbench-runtime-<id> 打包 crate）。
+    # 核心语义改动仍必须上游 PR（红线 21）。
     for manifest in vendors/*/Cargo.toml; do
         [ -f "$manifest" ] || continue
         vendor=$(basename "$(dirname "$manifest")")
@@ -90,15 +95,16 @@ check_deps() {
         extra=$(sed -n '/^\[dependencies\]/,/^\[/p' "$manifest" \
             | grep -E '^[a-zA-Z0-9_-]+ *=' \
             | sed -E 's/ *=.*$//' \
-            | grep -vE '^rvbench-worker-cli$' || true)
+            | grep -vE '^rvbench-worker-cli$' \
+            | grep -vE '^rvbench-runtime-(host|core|interface)$' || true)
         # 厂家自己的 provider crate 允许；当前命名约定是 rvbench-<vendor>-runtime
         extra=$(printf '%s\n' "$extra" | grep -vE "^rvbench-${vendor}-" || true)
         extra=$(printf '%s\n' "$extra" | grep -v '^$' || true)
         if [ -n "$extra" ]; then
-            bad "vendors/$vendor may only depend on worker-cli (+ its own provider crate)"
+            bad "vendors/$vendor may only depend on worker-cli (+ its own provider / runtime impl crate)"
             printf '%s\n' "$extra" | sed 's/^/        /'
         else
-            ok "vendors/$vendor dependency edge is cli-only"
+            ok "vendors/$vendor dependency edge is cli + runtime impl only"
         fi
     done
 }
