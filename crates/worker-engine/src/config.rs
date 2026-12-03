@@ -33,11 +33,13 @@ fn default_allow_claim() -> bool {
 ///
 /// - `threads`：effective requested_threads（1–8），经 `RVBENCH_THREADS` 注入，
 ///   并用于校验 `program.json.requested_threads` / `result.requested_threads`；
-/// - `backend`：runtime 命名空间（如 `spacemit-k3`，FINAL §5.3 示例）。wire 的
-///   `JobRequest.backend` 是 `k3`，但 `program.json.backend` / `RVBENCH_BACKEND` /
-///   `result.backend` 用这个命名空间；未配置时回退到 metal 的 wire backend 字符串。
+/// - `backend`：runtime 命名空间（部署决定；FINAL §5.3 的 runtime backend 字符串）。
+///   wire 的 `JobRequest.backend` 是 wire BackendId，但 `program.json.backend` /
+///   `RVBENCH_BACKEND` / `result.backend` 用这个命名空间；未配置时回退到 metal 的
+///   wire backend 字符串。
 ///
-/// K3 部署在配置里显式写 `worker.threads = 8` / `worker.backend = "spacemit-k3"`。
+/// 部署配置里显式写 `worker.threads` / `worker.backend`，并与 runtime-host 构造
+/// provider 时使用的 `BuildCx.config`（backend/threads）保持一致（engine 会交叉校验）。
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct WorkerConfig {
@@ -180,7 +182,7 @@ pub struct EngineConfig {
     /// env.json 的安装根目录（`envs_root/<env_dir>/env.json`）。
     ///
     /// 启动期 discover_installs；缺失 env 的 runtime 标 not-ready（alpha 不崩溃）。
-    /// vendor 部署配置（如 `vendors/spacemit/config.example.json`）会显式给出。
+    /// 厂家部署配置会显式给出。
     #[serde(default)]
     pub envs_root: Option<PathBuf>,
     /// 部署级 worker 执行配置（threads / runtime backend 命名空间）。
@@ -336,7 +338,7 @@ mod tests {
 
         let parsed: EngineConfig = serde_json::from_value(json!({
             "envs_root": "/opt/rvbench/envs",
-            "worker": {"threads": 8, "backend": "spacemit-k3"}
+            "worker": {"threads": 8, "backend": "test-backend"}
         }))
         .unwrap();
         assert_eq!(
@@ -344,7 +346,7 @@ mod tests {
             Some(std::path::Path::new("/opt/rvbench/envs"))
         );
         assert_eq!(parsed.worker.threads, 8);
-        assert_eq!(parsed.worker.backend.as_deref(), Some("spacemit-k3"));
+        assert_eq!(parsed.worker.backend.as_deref(), Some("test-backend"));
 
         // 未知 worker 键是配置错误（部署期 fail closed）。
         assert!(

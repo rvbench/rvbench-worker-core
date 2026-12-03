@@ -1313,3 +1313,45 @@ fn manifest_rejects_artifact_symlink_escape() {
     assert_eq!(violation.failure_kind, "static-check-failed");
     assert_eq!(violation.check, "artifact-containment");
 }
+
+#[test]
+fn manifest_rejects_reserved_timing_keys() {
+    let fixture = manifest_fixture("manifest-reserved");
+    // 顶层保留键：samples / samples_ms / timing / elapsed（FINAL §5.4）。
+    for key in ["samples", "samples_ms", "timing", "elapsed"] {
+        let mut manifest = fixture.manifest.clone();
+        manifest[key] = json!([]);
+        let violation = fixture.validate(&manifest).expect_err(key);
+        assert_eq!(
+            violation.failure_kind, "static-check-failed",
+            "{key}: {violation}"
+        );
+        assert_eq!(
+            violation.check, "manifest-reserved-key",
+            "{key}: {violation}"
+        );
+        assert_eq!(violation.detail["where"], "manifest", "{key}: {violation}");
+        assert_eq!(violation.detail["key"], key, "{key}: {violation}");
+    }
+    // profile 内的保留键（runtime-core 同口径的 profile 检查）。
+    for key in ["samples", "samples_ms", "timing", "elapsed"] {
+        let mut manifest = fixture.manifest.clone();
+        manifest["profile"][key] = json!(1.0);
+        let violation = fixture.validate(&manifest).expect_err(key);
+        assert_eq!(
+            violation.failure_kind, "static-check-failed",
+            "{key}: {violation}"
+        );
+        assert_eq!(
+            violation.check, "manifest-reserved-key",
+            "{key}: {violation}"
+        );
+        assert_eq!(violation.detail["where"], "profile", "{key}: {violation}");
+    }
+    // parse_manifest 的解析路径也必须拒绝（对齐 runtime-core parse_manifest）。
+    let mut manifest = fixture.manifest.clone();
+    manifest["profile"]["samples_ms"] = json!([1.0]);
+    let violation = parse_manifest(&serde_json::to_vec(&manifest).unwrap())
+        .expect_err("parse path rejects reserved keys");
+    assert_eq!(violation.check, "manifest-reserved-key");
+}

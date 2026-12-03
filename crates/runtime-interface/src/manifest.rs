@@ -42,7 +42,37 @@ fn static_check(check: impl Into<String>, detail: Value) -> ProgramViolation {
     ProgramViolation::new("static-check-failed", check, detail)
 }
 
-/// manifest 的 bytes 解析（要求 JSON 对象）。
+/// FINAL §5.4 的保留字段命名禁令：profile / 构建耗时不得命名为 samples / samples_ms /
+/// timing / elapsed（测量与剖析是两件事）。runtime-core parse_manifest 同样在解析期拒绝。
+const RESERVED_PROFILE_KEYS: [&str; 4] = ["samples", "samples_ms", "timing", "elapsed"];
+
+/// 检查 manifest 顶层与 profile 对象里是否出现保留键（FINAL §5.4）。
+fn check_reserved_profile_keys(value: &Value) -> Result<(), ProgramViolation> {
+    let inspect = |object: &serde_json::Map<String, Value>, location: &str| {
+        for key in RESERVED_PROFILE_KEYS {
+            if object.contains_key(key) {
+                return Err(static_check(
+                    "manifest-reserved-key",
+                    serde_json::json!({
+                        "where": location,
+                        "key": key,
+                        "rule": "profile/build timing must not be named samples/samples_ms/timing/elapsed (FINAL §5.4)",
+                    }),
+                ));
+            }
+        }
+        Ok(())
+    };
+    if let Some(object) = value.as_object() {
+        inspect(object, "manifest")?;
+        if let Some(profile) = object.get("profile").and_then(Value::as_object) {
+            inspect(profile, "profile")?;
+        }
+    }
+    Ok(())
+}
+
+/// manifest 的 bytes 解析（要求 JSON 对象；拒绝 FINAL §5.4 的保留字段名）。
 pub fn parse_manifest(bytes: &[u8]) -> Result<Value, ProgramViolation> {
     let value: Value = serde_json::from_slice(bytes).map_err(|error| {
         protocol_mismatch(
@@ -56,6 +86,7 @@ pub fn parse_manifest(bytes: &[u8]) -> Result<Value, ProgramViolation> {
             serde_json::json!({"rule": "not-an-object"}),
         ));
     }
+    check_reserved_profile_keys(&value)?;
     Ok(value)
 }
 
@@ -72,6 +103,8 @@ pub fn validate_manifest(
     program_json_path: &Path,
     program: &ProgramJson,
 ) -> Result<(), ProgramViolation> {
+    // 0) FINAL §5.4 的保留字段命名禁令（parse_manifest 已查一遍；直接传 Value 的调用也覆盖）。
+    check_reserved_profile_keys(manifest)?;
     // 1) protocol / runtime。
     let protocol = manifest
         .get("protocol")
