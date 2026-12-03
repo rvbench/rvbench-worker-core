@@ -1,19 +1,25 @@
 //! 一个最小 `RuntimeProvider`：只声明 op=add 的 native-c，probe 恒 ready。
 //!
-//! 真实厂家在这里接自己的软件栈（llvm / triton / 厂商工具链）。三个 phase 只拿
-//! `CommandHost`（跑命令）与 `Deadline`（剩余预算），看不到 `BoardProfile`，因此
-//! 同一个 provider 可以被不同厂家复用（PLAN §5.3 / §6.1）。
+//! 真实厂家在这里接自己的软件栈（llvm / triton / 厂商工具链）。方法只拿
+//! `CommandHost`（跑命令 + 有界输出）与 `Deadline`（剩余预算），看不到 `BoardProfile`，
+//! 因此同一个 provider 可以被不同厂家复用（PLAN §5.3 / §6.1）。
+//!
+//! R03 起 provider 契约是 **probe + build**（INTERFACES §4.2 / FINAL §6.2/§6.3）；
+//! 模板的 `build` 是显式未实现（真实 runtime 由 runtime-spine-runtime 的 runtime-host
+//! 提供）：绝不伪造 program.json / manifest。
 //!
 //! 复制后要改：runtime id（`example-runtime`）、实现类型、op/dtype 集合、
-//! 以及 `prepare()` 里真正编译/生成入口的命令。`provider-example` feature 关掉时
+//! 以及 `build()` 里真正编译/生成入口的命令。`provider-example` feature 关掉时
 //! 本模块不构造任何 provider（`providers()` 返回空列表）。
 
 use std::path::Path;
 
-use rvbench_worker_cli::anyhow::{self, Context, Result};
-use rvbench_worker_cli::contract::{JobRequest, PhaseResult, RuntimeDeclDtypesItem, SourceKind};
+use rvbench_worker_cli::anyhow::Result;
+use rvbench_worker_cli::contract::{JobRequest, RuntimeDeclDtypesItem, SourceKind};
 use rvbench_worker_cli::metal::{CommandHost, Deadline};
-use rvbench_worker_cli::runtime::{Bench, Prepared, Probe, RuntimeProvider, phase};
+use rvbench_worker_cli::runtime::{
+    Build, FailureKind, Install, Probe, RuntimeFailure, RuntimeProvider,
+};
 use rvbench_worker_cli::serde_json::json;
 
 use crate::config::ExampleConfig;
@@ -53,63 +59,54 @@ impl RuntimeProvider for ExampleProvider {
         "c"
     }
 
-    fn accepts(&self, request: &JobRequest) -> Result<()> {
+    fn accepts(&self, request: &JobRequest) -> Result<(), RuntimeFailure> {
         if request.op != "add" {
-            anyhow::bail!(
-                "{} only dispatches op=add, got {:?}",
-                RUNTIME_ID,
-                request.op
-            );
+            return Err(RuntimeFailure::reject(
+                "op",
+                json!(request.op),
+                json!(["add"]),
+            ));
         }
         Ok(())
     }
 
-    fn probe(&self, _host: &dyn CommandHost, _dir: &Path) -> Result<Probe> {
+    fn probe(
+        &self,
+        _host: &dyn CommandHost,
+        _dir: &Path,
+        _deadline: Deadline,
+    ) -> Result<Probe, RuntimeFailure> {
         let mut runtime = self.unavailable();
         runtime.ready = true;
         runtime.ops = vec!["add".to_string()];
         runtime.dtypes = vec![RuntimeDeclDtypesItem::Float32];
         Ok(Probe {
             runtime,
-            details: json!({"ops": ["add"], "dtypes": ["float32"]}),
-        })
-    }
-
-    fn prepare(
-        &self,
-        _request: &JobRequest,
-        _host: &dyn CommandHost,
-        dir: &Path,
-        _deadline: Deadline,
-    ) -> Result<Prepared> {
-        let compilation = phase(json!({"implementation": "example"}), Vec::new())
-            .context("build example compilation phase")?;
-        Ok(Prepared {
-            dir: dir.to_path_buf(),
-            compilation,
-            entry: "candidate".to_string(),
-            runtime: self.id().to_string(),
-            // 真实 provider 在这里返回"可被 perf stat 重放"的测量命令。
-            bench: Some(Bench {
-                dir: dir.to_path_buf(),
-                program: "true".to_string(),
-                args: Vec::new(),
-                env: Vec::new(),
+            details: json!({
+                "ops": ["add"],
+                "dtypes": ["float32"],
+                "backend": "example-backend",
+                "status": "dev"
             }),
         })
     }
 
-    fn evaluate(
+    fn build(
         &self,
         _request: &JobRequest,
         _host: &dyn CommandHost,
-        _prepared: &Prepared,
-    ) -> Result<PhaseResult> {
-        phase(
-            json!({"correct": true, "samples_ms": [1.0, 2.0, 3.0]}),
-            Vec::new(),
-        )
-        .context("evaluate example phase")
+        _dir: &Path,
+        _install: &Install,
+    ) -> Result<Build, RuntimeFailure> {
+        // 模板不伪造构建证据：真实 provider 在这里写 program.json + compile-manifest.json
+        // （见 runtime-spine-runtime 的 runtime-host/R06）。
+        Err(RuntimeFailure::with_check(
+            FailureKind::BuildFailed,
+            "template-build",
+            json!({
+                "message": "the template provider does not build: replace build() with a real runtime",
+            }),
+        ))
     }
 }
 

@@ -38,7 +38,10 @@ pub use config::{EngineConfig, HwConfig, RuntimeOverrides};
 pub use control::Control;
 pub use executor::{ExecutionLimits, Executor, Identity, LocalJob, WorkerData};
 pub use flags::{FlagKey, FlagSpec, Flags};
-pub use pipeline::{Catalogue, Pipeline};
+pub use pipeline::{
+    BUILD_MAX_SECS, BuiltJob, Catalogue, FailureStage, InstalledRuntime, JobFailure,
+    PROBE_MAX_SECS, Pipeline, RunFailureKind,
+};
 
 /// 装配入口：`EngineConfig` + `Metal` + provider 列表。
 pub struct WorkerBuilder {
@@ -221,20 +224,23 @@ impl WorkerBuilder {
 
     /// 公共前半段：解析 wire backend、创建 data_dir、probe catalogue。
     fn assemble(self) -> Result<Assembled> {
+        self.config.validate_worker()?;
         let backend = metal_backend(self.metal.as_ref())?;
         let data_dir = self.config.data_dir.clone().ok_or_else(|| {
             anyhow!("EngineConfig.data_dir is required: probe artefacts live under it")
         })?;
         std::fs::create_dir_all(&data_dir)?;
+        let config = self.config;
         let pipeline = Pipeline::new(
             backend.clone(),
             self.metal,
             self.providers,
-            self.config.hw.clone(),
+            config.hw.clone(),
+            &config,
         );
         let catalogue = pipeline.catalogue(&data_dir.join("probe"))?;
         Ok(Assembled {
-            config: self.config,
+            config,
             backend,
             data_dir,
             pipeline,

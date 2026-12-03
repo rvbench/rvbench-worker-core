@@ -1,294 +1,238 @@
-//! Phase 2 headless 验收：engine 用 FakeMetal + fake provider 装配并跑通
-//! catalogue / prepare / evaluate / attach（PLAN v3 §5.7 / §10 Phase 2）。
+//! Phase 2 headless 验收 + R04 流水线单测：用 FakeMetal + fake provider 装配并跑通
+//! catalogue / build / smoke / measure / perf（PLAN v3 §5.7 / FINAL §7）。
 //!
 //! 本文件不出现任何厂家名（红线 3）：FakeMetal 是 metal-interface 提供的
-//! "非厂家 Metal"，fake provider 也是测试内自造。
+//! "非厂家 Metal"，fake provider 也是测试内自造（support::FakeProvider）。
+
+mod support;
 
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 use rvbench_metal_interface::testing::FakeMetal;
 use rvbench_metal_interface::{
-    BoardProfile, Capture, CaptureBudget, ChipDescriptor, ChipStatus, CommandHost, Deadline,
-    HostFacts, Invocation, Metal, OutputLimits, ProcessOutput, Requirement,
+    BoardProfile, Capture, CaptureBudget, ChipDescriptor, ChipStatus, CommandHost, HostFacts,
+    Invocation, Metal, OutputLimits, ProcessOutput, Requirement,
 };
-use rvbench_runtime_interface::{Bench, Prepared, Probe, RuntimeProvider, phase};
-use rvbench_worker_contract::{
-    EXAMPLE_JOB, JobKind, JobRequest, PhaseStatus, RuntimeDeclDtypesItem, SourceKind, digest,
-};
-use rvbench_worker_engine::{EngineConfig, HwConfig, WorkerBuilder};
+use rvbench_runtime_interface::RuntimeProvider;
+use rvbench_worker_contract::{JobKind, PhaseStatus};
+use rvbench_worker_engine::{EngineConfig, HwConfig, RunFailureKind, WorkerBuilder};
 use serde_json::json;
 
-/// Scratch directory that cleans itself up.
-struct Scratch(PathBuf);
+use support::{
+    FAKE_BACKEND, FakeProvider, RUNTIME_ID, Scratch, build_worker, sample_request, test_config,
+};
 
-impl Scratch {
-    fn new(label: &str) -> Self {
-        use std::sync::atomic::{AtomicU64, Ordering};
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let path = std::env::temp_dir().join(format!(
-            "rvbench-engine-{}-{}-{label}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::create_dir_all(&path).expect("create scratch dir");
-        Self(path)
-    }
-
-    fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-fn test_config(data: &Scratch) -> EngineConfig {
-    EngineConfig {
-        data_dir: Some(data.path().to_path_buf()),
-        listen: Some("127.0.0.1:0".to_string()),
-        url: Some("http://127.0.0.1:0".to_string()),
-        worker_id: Some("test-worker".to_string()),
-        board_id: Some("test-board".to_string()),
-        kinds: Some(vec![
-            JobKind::Func,
-            JobKind::Correctness,
-            JobKind::Performance,
-        ]),
-        ..EngineConfig::default()
-    }
-}
-
-/// A provider that reports one op and passes every phase; enough to exercise the
-/// pipeline without a compiler.
-struct FakeProvider {
-    id: &'static str,
-    version: &'static str,
-    entry_abi: &'static str,
-    source_kinds: Vec<SourceKind>,
-    requirements: Vec<Requirement>,
-}
-
-impl FakeProvider {
-    fn triton() -> Self {
-        Self {
-            id: "fake-runtime",
-            version: "0.1.0",
-            entry_abi: "python",
-            source_kinds: vec![SourceKind::Python, SourceKind::Triton],
-            requirements: Vec::new(),
-        }
-    }
-
-    fn native_c(id: &'static str) -> Self {
-        Self {
-            id,
-            version: "0.1.0",
-            entry_abi: "c",
-            source_kinds: vec![SourceKind::C],
-            requirements: Vec::new(),
-        }
-    }
-}
-
-impl RuntimeProvider for FakeProvider {
-    fn id(&self) -> &str {
-        self.id
-    }
-
-    fn version(&self) -> &str {
-        self.version
-    }
-
-    fn source_kinds(&self) -> &[SourceKind] {
-        &self.source_kinds
-    }
-
-    fn entry_abi(&self) -> &'static str {
-        self.entry_abi
-    }
-
-    fn requirements(&self) -> &[Requirement] {
-        &self.requirements
-    }
-
-    fn accepts(&self, _request: &JobRequest) -> Result<()> {
-        Ok(())
-    }
-
-    fn probe(&self, _host: &dyn CommandHost, _dir: &Path) -> Result<Probe> {
-        let mut runtime = self.unavailable();
-        runtime.ready = true;
-        runtime.ops = vec!["add".to_string()];
-        runtime.dtypes = vec![RuntimeDeclDtypesItem::Float32];
-        Ok(Probe {
-            runtime,
-            details: json!({"ops": ["add"], "dtypes": ["float32"]}),
-        })
-    }
-
-    fn prepare(
-        &self,
-        request: &JobRequest,
-        _host: &dyn CommandHost,
-        dir: &Path,
-        _deadline: Deadline,
-    ) -> Result<Prepared> {
-        let compilation = phase(
-            json!({"implementation": "fake", "request_sha256": digest(request)}),
-            Vec::new(),
-        )?;
-        Ok(Prepared {
-            dir: dir.to_path_buf(),
-            compilation,
-            entry: "candidate".to_string(),
-            runtime: self.id().to_string(),
-            bench: Some(Bench {
-                dir: dir.to_path_buf(),
-                program: "true".to_string(),
-                args: Vec::new(),
-                env: Vec::new(),
-            }),
-        })
-    }
-
-    fn evaluate(
-        &self,
-        _request: &JobRequest,
-        _host: &dyn CommandHost,
-        _prepared: &Prepared,
-    ) -> Result<rvbench_worker_contract::PhaseResult> {
-        phase(
-            json!({"correct": true, "samples_ms": [1.0, 2.0]}),
-            Vec::new(),
-        )
-    }
-}
-
-fn sample_request(runtime: &str) -> JobRequest {
-    let mut request: JobRequest = serde_json::from_str(EXAMPLE_JOB).expect("example job parses");
-    request.runtime = Some(runtime.to_string());
-    request
-}
-
-fn build_worker(data: &Scratch) -> rvbench_worker_engine::HeadlessWorker {
+fn build_headless(data: &Scratch) -> rvbench_worker_engine::HeadlessWorker {
     WorkerBuilder::new(
         test_config(data),
         Box::new(FakeMetal::new()),
-        vec![Box::new(FakeProvider::triton())],
+        vec![Box::new(FakeProvider::new())],
     )
     .build_headless()
     .expect("fake metal + fake provider must build headless")
 }
 
+fn build_headless_with(
+    data: &Scratch,
+    config: EngineConfig,
+    providers: Vec<Box<dyn RuntimeProvider>>,
+) -> rvbench_worker_engine::HeadlessWorker {
+    let _ = data;
+    WorkerBuilder::new(config, Box::new(FakeMetal::new()), providers)
+        .build_headless()
+        .expect("headless assembly")
+}
+
 #[test]
 fn builder_accepts_non_vendor_metal_and_builds_catalogue() {
     let data = Scratch::new("catalogue");
-    let worker = build_worker(&data);
+    let worker = build_headless(&data);
     assert_eq!(worker.catalogue.runtimes.len(), 1);
     let runtime = &worker.catalogue.runtimes[0];
-    assert_eq!(runtime.id, "fake-runtime");
+    assert_eq!(runtime.id, RUNTIME_ID);
     assert!(runtime.ready);
     assert_eq!(runtime.default, Some(true));
+    // RuntimeDecl.toolchain 的部署字段：engine 只读+校验。
+    let toolchain = runtime.toolchain.as_ref().expect("toolchain");
+    assert_eq!(toolchain.additional_properties["backend"], FAKE_BACKEND);
+    assert_eq!(toolchain.additional_properties["status"], "stable");
+
+    let installed = worker
+        .catalogue
+        .installed
+        .get(RUNTIME_ID)
+        .expect("installed runtime");
+    assert!(installed.ready);
+    assert_eq!(installed.backend, FAKE_BACKEND);
+    assert_eq!(installed.install.id, "fake-env#00000000");
+    assert_eq!(worker.pipeline.threads(), 1);
 
     let environment = &worker.catalogue.environment;
     assert_eq!(environment["runtimes"].as_array().unwrap().len(), 1);
-    // C4：environment 不再有 implementation 轴，能力只在 runtimes[] 里。
     assert!(environment.get("default_implementation").is_none());
     assert!(environment.get("implementations").is_none());
     assert_eq!(environment["components"]["compiler"], true);
     assert_eq!(environment["runtimes"][0]["ops"][0], "add");
     assert_eq!(environment["architecture"], std::env::consts::ARCH);
+    assert_eq!(environment["worker"]["threads"], 1);
     assert_eq!(worker.pipeline.backend().as_str(), "k3");
+    assert_eq!(worker.pipeline.runtime_backend(), "k3");
 
     let contexts = worker.pipeline.contexts();
     assert_eq!(contexts.len(), 2);
     assert_eq!(contexts[0].id, "fake-x");
     assert_eq!(contexts[1].id, "fake-a");
-    assert_eq!(contexts[1].ai_thread, None);
     assert_eq!(contexts[0].cpus.as_deref(), Some("0-1"));
 }
 
 #[test]
-fn headless_pipeline_runs_prepare_and_evaluate() {
-    let data = Scratch::new("phase");
-    let worker = build_worker(&data);
-    let request = sample_request("fake-runtime");
+fn headless_pipeline_runs_build_smoke_measure_and_perf() {
+    let data = Scratch::new("pipeline");
+    let worker = build_headless(&data);
+    let request = sample_request(JobKind::Performance);
     let job_dir = data.path().join("job");
 
-    let prepared = worker
+    let built = worker
         .pipeline
-        .prepare(&request, &job_dir)
-        .expect("prepare passes");
-    assert_eq!(prepared.compilation.status, PhaseStatus::Passed);
-    assert_eq!(prepared.entry, "candidate");
-    assert_eq!(prepared.runtime, "fake-runtime");
+        .build(&request, &job_dir)
+        .expect("build passes");
     assert!(job_dir.join("request.json").is_file());
-
-    let result = worker
+    assert!(job_dir.join("program.json").is_file());
+    assert!(job_dir.join("compile-manifest.json").is_file());
+    assert!(job_dir.join("replay.sh").is_file());
+    assert_eq!(built.program.runtime.id, RUNTIME_ID);
+    assert_eq!(built.program.backend, FAKE_BACKEND);
+    assert_eq!(built.threads, 1);
+    assert!(
+        built
+            .invocation_env
+            .iter()
+            .any(|(key, value)| key == "RVBENCH_THREADS" && value == "1")
+    );
+    assert!(
+        built
+            .invocation_env
+            .iter()
+            .any(|(key, value)| key == "RVBENCH_BACKEND" && value == FAKE_BACKEND)
+    );
+    let compilation = worker
         .pipeline
-        .evaluate(&request, &prepared)
-        .expect("evaluate passes");
-    assert_eq!(result.status, PhaseStatus::Passed);
-    assert_eq!(result.details.additional_properties["correct"], true);
-    assert!(result.hardware.is_none(), "evaluate attaches no hardware");
-}
+        .compilation_phase(&built)
+        .expect("compilation phase");
+    assert_eq!(compilation.status, PhaseStatus::Passed);
+    assert!(!compilation.artifacts.is_empty());
 
-#[test]
-fn attach_projects_the_metal_capture_into_hardware_metrics() {
-    let data = Scratch::new("attach");
-    let worker = build_worker(&data);
-    let request = sample_request("fake-runtime");
-    let prepared = worker
-        .pipeline
-        .prepare(&request, &data.path().join("job"))
-        .expect("prepare passes");
-    let mut result = worker
-        .pipeline
-        .evaluate(&request, &prepared)
-        .expect("evaluate passes");
+    let smoke = worker.pipeline.smoke(&built).expect("smoke passes");
+    assert_eq!(smoke.status, PhaseStatus::Passed);
+    assert_eq!(smoke.details.additional_properties["smoke"], true);
+    assert!(job_dir.join("smoke.json").is_file());
 
-    worker
-        .pipeline
-        .attach_hardware(&request, &prepared, &mut result);
+    let mut evaluation = worker.pipeline.measure(&built).expect("measure passes");
+    assert_eq!(evaluation.status, PhaseStatus::Passed);
+    assert_eq!(evaluation.details.additional_properties["correct"], true);
+    let samples = evaluation.details.additional_properties["samples_ms"]
+        .as_array()
+        .expect("samples");
+    assert_eq!(samples.len(), request.repetitions as usize);
 
-    let hardware = result.hardware.expect("fake capture attaches hardware");
+    worker.pipeline.perf(&built, &mut evaluation);
+    let hardware = evaluation.hardware.expect("fake capture attaches hardware");
     assert_eq!(hardware.platform, "fake-chip");
     assert_eq!(hardware.counters.len(), 2);
-    assert!(hardware.counters.iter().all(|counter| counter.supported));
     assert_eq!(hardware.scope.samples, 1);
-    assert_eq!(hardware.topology.clusters.len(), 1);
-    assert!(hardware.topology.clusters[0].sampled);
-    assert!(!hardware.unstable);
-    assert_eq!(
-        result.details.additional_properties["hardware"]["platform"],
-        "fake-chip"
-    );
 }
 
 #[test]
-fn attach_skips_func_jobs() {
-    let data = Scratch::new("attach-func");
-    let worker = build_worker(&data);
-    let mut request = sample_request("fake-runtime");
+fn build_rejects_a_program_json_violation_as_static_check() {
+    let data = Scratch::new("bad-program");
+    let mut config = test_config(&data);
+    config.worker.backend = Some(FAKE_BACKEND.to_string());
+    let provider = FakeProvider::new().with_program_transform(|program| {
+        program["requested_threads"] = json!(9);
+    });
+    let worker = build_headless_with(&data, config, vec![Box::new(provider)]);
+    let request = sample_request(JobKind::Correctness);
+    let error = worker
+        .pipeline
+        .build(&request, &data.path().join("job"))
+        .expect_err("requested_threads=9 must be rejected");
+    assert_eq!(error.kind(), "static-check-failed");
+    assert_eq!(error.failure["check"], "requested-threads");
+}
+
+#[test]
+fn build_rejects_a_manifest_profile_violation_as_static_check() {
+    let data = Scratch::new("bad-manifest");
+    let provider = FakeProvider::new().with_manifest_transform(|manifest| {
+        manifest["profile"]["clock"] = json!("CLOCK_REALTIME");
+    });
+    let worker = build_headless_with(&data, test_config(&data), vec![Box::new(provider)]);
+    let request = sample_request(JobKind::Correctness);
+    let error = worker
+        .pipeline
+        .build(&request, &data.path().join("job"))
+        .expect_err("wall clock profile must be rejected");
+    assert_eq!(error.kind(), "static-check-failed");
+    assert_eq!(error.failure["check"], "profile-clock");
+}
+
+#[test]
+fn build_failure_keeps_the_runtime_classification() {
+    let data = Scratch::new("build-failure");
+    let provider = FakeProvider::new().with_build_failure(
+        rvbench_runtime_interface::RuntimeFailure::build_failed(
+            "compile",
+            json!({"argv": ["gcc"], "stderr_tail": "boom"}),
+        ),
+    );
+    let worker = build_headless_with(&data, test_config(&data), vec![Box::new(provider)]);
+    let request = sample_request(JobKind::Correctness);
+    let error = worker
+        .pipeline
+        .build(&request, &data.path().join("job"))
+        .expect_err("injected build failure");
+    assert_eq!(error.kind(), "build-failed");
+    assert_eq!(error.failure["check"], "compile");
+    assert_eq!(error.failure["argv"][0], "gcc");
+}
+
+#[test]
+fn smoke_failure_maps_to_measurement_invalid() {
+    let data = Scratch::new("smoke-failure");
+    // 候选程序输出 {"protocol":"fake"}（JSON 对象但没有 smoke=true）。
+    let mut invalid = FakeProvider::new();
+    invalid.invalid_result = true;
+    let worker = build_headless_with(&data, test_config(&data), vec![Box::new(invalid)]);
+    let request = sample_request(JobKind::Correctness);
+    let built = worker
+        .pipeline
+        .build(&request, &data.path().join("job"))
+        .expect("build passes");
+    let error = worker
+        .pipeline
+        .smoke(&built)
+        .expect_err("invalid smoke output is a run failure");
+    assert_eq!(error.stage, rvbench_worker_engine::FailureStage::Run);
+    assert_eq!(error.kind(), RunFailureKind::MeasurementInvalid.as_str());
+    assert_eq!(error.failure["check"], "smoke-result");
+}
+
+#[test]
+fn perf_skips_func_jobs() {
+    let data = Scratch::new("perf-func");
+    let worker = build_headless(&data);
+    let mut request = sample_request(JobKind::Func);
     request.kind = JobKind::Func;
-    let prepared = worker
+    let built = worker
         .pipeline
-        .prepare(&request, &data.path().join("job"))
-        .expect("prepare passes");
-    let mut result = worker
-        .pipeline
-        .evaluate(&request, &prepared)
-        .expect("evaluate passes");
-    worker
-        .pipeline
-        .attach_hardware(&request, &prepared, &mut result);
-    assert!(result.hardware.is_none());
+        .build(&request, &data.path().join("job"))
+        .expect("build");
+    let mut evaluation = worker.pipeline.smoke(&built).expect("smoke");
+    worker.pipeline.perf(&built, &mut evaluation);
+    assert!(evaluation.hardware.is_none());
     assert!(
-        !result
+        !evaluation
             .details
             .additional_properties
             .contains_key("hardware_reason")
@@ -296,68 +240,46 @@ fn attach_skips_func_jobs() {
 }
 
 #[test]
-fn attach_skips_disabled_capture() {
-    let data = Scratch::new("attach-disabled");
-    let config = EngineConfig {
-        hw: HwConfig {
-            enabled: false,
-            ..HwConfig::default()
-        },
-        ..test_config(&data)
+fn perf_skips_disabled_capture() {
+    let data = Scratch::new("perf-disabled");
+    let mut config = test_config(&data);
+    config.hw = HwConfig {
+        enabled: false,
+        ..HwConfig::default()
     };
-    let worker = WorkerBuilder::new(
-        config,
-        Box::new(FakeMetal::new()),
-        vec![Box::new(FakeProvider::triton())],
-    )
-    .build_headless()
-    .expect("builds with capture disabled");
-    let request = sample_request("fake-runtime");
-    let prepared = worker
+    let worker = build_headless_with(&data, config, vec![Box::new(FakeProvider::new())]);
+    let request = sample_request(JobKind::Performance);
+    let built = worker
         .pipeline
-        .prepare(&request, &data.path().join("job"))
-        .expect("prepare passes");
-    let mut result = worker
-        .pipeline
-        .evaluate(&request, &prepared)
-        .expect("evaluate passes");
-    worker
-        .pipeline
-        .attach_hardware(&request, &prepared, &mut result);
-    assert!(result.hardware.is_none());
-    assert!(
-        !result
-            .details
-            .additional_properties
-            .contains_key("hardware_reason")
-    );
+        .build(&request, &data.path().join("job"))
+        .expect("build");
+    let _ = worker.pipeline.smoke(&built).expect("smoke");
+    let mut evaluation = worker.pipeline.measure(&built).expect("measure");
+    worker.pipeline.perf(&built, &mut evaluation);
+    assert!(evaluation.hardware.is_none());
 }
 
 #[test]
-fn attach_reports_a_reason_when_capture_fails_without_failing_the_job() {
-    let data = Scratch::new("attach-fail");
+fn perf_reports_a_reason_when_capture_fails_without_failing_the_job() {
+    let data = Scratch::new("perf-fail");
     let worker = WorkerBuilder::new(
         test_config(&data),
         Box::new(FailingCaptureMetal(FakeMetal::new())),
-        vec![Box::new(FakeProvider::triton())],
+        vec![Box::new(FakeProvider::new())],
     )
     .build_headless()
     .expect("builds with a failing capture");
-    let request = sample_request("fake-runtime");
-    let prepared = worker
+    let request = sample_request(JobKind::Performance);
+    let built = worker
         .pipeline
-        .prepare(&request, &data.path().join("job"))
-        .expect("prepare passes");
-    let mut result = worker
-        .pipeline
-        .evaluate(&request, &prepared)
-        .expect("evaluate passes");
-    worker
-        .pipeline
-        .attach_hardware(&request, &prepared, &mut result);
-    assert_eq!(result.status, PhaseStatus::Passed);
-    assert!(result.hardware.is_none());
-    let reason = result.details.additional_properties["hardware_reason"]
+        .build(&request, &data.path().join("job"))
+        .expect("build");
+    let _ = worker.pipeline.smoke(&built).expect("smoke");
+    let mut evaluation = worker.pipeline.measure(&built).expect("measure");
+    worker.pipeline.perf(&built, &mut evaluation);
+    assert_eq!(evaluation.status, PhaseStatus::Passed);
+    assert!(evaluation.hardware.is_none());
+    let reason = evaluation.details.additional_properties["hardware_reason"]
         .as_str()
         .expect("hardware_reason is a string");
     assert!(reason.contains("hardware not collected"), "{reason}");
@@ -366,16 +288,15 @@ fn attach_reports_a_reason_when_capture_fails_without_failing_the_job() {
 #[test]
 fn providers_with_unmet_requirements_are_declared_unavailable() {
     let data = Scratch::new("requirements");
-    let unmet = FakeProvider {
-        requirements: vec![Requirement::Arch {
-            any_of: vec!["arch-that-does-not-exist".to_string()],
-        }],
-        ..FakeProvider::native_c("fake-unmet")
-    };
+    let mut unmet = FakeProvider::native_c("fake-unmet");
+    unmet.requirements = vec![Requirement::Arch {
+        any_of: vec!["arch-that-does-not-exist".to_string()],
+    }];
+    support::write_env(&data, "fake-unmet", "unmet-env");
     let worker = WorkerBuilder::new(
         test_config(&data),
         Box::new(FakeMetal::new()),
-        vec![Box::new(FakeProvider::triton()), Box::new(unmet)],
+        vec![Box::new(FakeProvider::new()), Box::new(unmet)],
     )
     .build_headless()
     .expect("one usable runtime is enough");
@@ -389,7 +310,6 @@ fn providers_with_unmet_requirements_are_declared_unavailable() {
         .expect("unmet runtime is still declared");
     assert!(!unavailable.ready);
     assert!(unavailable.ops.is_empty());
-    // C4：能力与环境摘要只在 runtimes[] 里，没有 implementation 轴。
     let declared = worker.catalogue.environment["runtimes"]
         .as_array()
         .unwrap()
@@ -400,12 +320,28 @@ fn providers_with_unmet_requirements_are_declared_unavailable() {
 }
 
 #[test]
+fn a_runtime_without_env_json_is_declared_not_ready_without_crashing() {
+    let data = Scratch::new("env-missing");
+    let mut config = test_config(&data);
+    config.envs_root = Some(data.path().join("empty-envs"));
+    let provider = FakeProvider::native_c("no-env-runtime");
+    let worker = build_headless_with(&data, config, vec![Box::new(provider)]);
+    let runtime = &worker.catalogue.runtimes[0];
+    assert_eq!(runtime.id, "no-env-runtime");
+    assert!(
+        !runtime.ready,
+        "env-missing => not-ready (alpha must not crash)"
+    );
+    assert_eq!(worker.catalogue.environment["runtimes"][0]["ready"], false);
+}
+
+#[test]
 fn builder_requires_a_wire_backend() {
     let data = Scratch::new("wire");
     let Err(error) = WorkerBuilder::new(
         test_config(&data),
         Box::new(NoWireMetal(FakeMetal::new())),
-        vec![Box::new(FakeProvider::triton())],
+        vec![Box::new(FakeProvider::new())],
     )
     .build_headless() else {
         panic!("a metal without a wire backend must not build");
@@ -431,7 +367,7 @@ fn builder_requires_a_data_dir() {
     let Err(error) = WorkerBuilder::new(
         EngineConfig::default(),
         Box::new(FakeMetal::new()),
-        vec![Box::new(FakeProvider::triton())],
+        vec![Box::new(FakeProvider::new())],
     )
     .build_headless() else {
         panic!("headless assembly needs a data_dir");
@@ -441,16 +377,63 @@ fn builder_requires_a_data_dir() {
 }
 
 #[test]
+fn builder_rejects_misconfigured_worker_threads() {
+    let data = Scratch::new("threads");
+    let mut config = test_config(&data);
+    config.worker.threads = 9;
+    let error = WorkerBuilder::new(
+        config,
+        Box::new(FakeMetal::new()),
+        vec![Box::new(FakeProvider::new())],
+    )
+    .build_headless()
+    .err()
+    .expect("threads=9 must fail assembly");
+    assert!(format!("{error:#}").contains("worker.threads"), "{error:#}");
+}
+
+#[test]
 fn pipeline_rejects_requests_for_another_backend() {
     let data = Scratch::new("backend");
     let worker = build_worker(&data);
-    let mut request = sample_request("fake-runtime");
+    let mut request = sample_request(JobKind::Performance);
     request.backend = "k1".to_string();
     let error = worker
-        .pipeline
-        .prepare(&request, &data.path().join("job"))
+        .pipeline()
+        .build(&request, &data.path().join("job"))
         .expect_err("backend mismatch is rejected before the provider runs");
-    assert!(format!("{error:#}").contains("backend mismatch"));
+    assert_eq!(error.kind(), "protocol-mismatch");
+    assert_eq!(error.failure["check"], "backend");
+}
+
+#[test]
+fn mm_shape_validation_matches_the_wire_rank2_contract() {
+    // F-2 裁决：wire worker-contract 强制 mm/mv rank2；engine 的 shape 校验必须与 wire 一致。
+    let data = Scratch::new("mm-shape");
+    let worker = build_headless(&data);
+    let mut request = sample_request(JobKind::Correctness);
+    request.op = "mm".to_string();
+    request.shape = vec![128, 128];
+    // rank2 通过 wire 校验，进入 provider.accepts（fake provider 只支持 add -> runtime rejected）。
+    let error = worker
+        .pipeline
+        .supported(&request)
+        .expect_err("fake provider only accepts add");
+    let message = format!("{error:#}");
+    assert!(message.contains("runtime rejected"), "{message}");
+    assert!(
+        !message.contains("rank 2"),
+        "rank2 must pass the wire check: {message}"
+    );
+
+    // rank3 必须在 wire 校验处被拒绝（mm/mv require rank 2）。
+    request.shape = vec![128, 128, 128];
+    let error = worker
+        .pipeline
+        .supported(&request)
+        .expect_err("mm rank3 must be rejected");
+    let message = format!("{error:#}");
+    assert!(message.contains("mm/mv require rank 2"), "{message}");
 }
 
 /// A metal whose capture always fails (a board without perf is the common case).
@@ -523,3 +506,7 @@ impl Metal for NoWireMetal {
         self.0.facts()
     }
 }
+
+/// 保留 Path/PathBuf 引用（部分测试用临时目录路径）。
+const _: Option<PathBuf> = None;
+const _: Option<&Path> = None;

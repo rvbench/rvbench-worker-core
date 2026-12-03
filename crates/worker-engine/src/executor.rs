@@ -14,7 +14,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use axum::http::StatusCode;
-use rvbench_runtime_interface::artifact;
+use rvbench_runtime_interface::{artifact, failure_phase};
 use rvbench_worker_contract::console::{Console, timestamp};
 use rvbench_worker_contract::{
     ApiError, Assignment, BackendId, ClaimRequest, DeliveryMode, ExecutionContext, JobEvent,
@@ -27,7 +27,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::flags::{FlagKey, Flags, Source};
-use crate::pipeline::Pipeline;
+use crate::pipeline::{FailureStage, JobFailure, Pipeline};
 
 /// 持久化的控制状态：作业表 + 待上报 outbox + 未消费的 claim 回执。
 ///
@@ -730,7 +730,11 @@ impl Executor {
     }
 }
 
-/// 跑一个作业（在 `spawn_blocking` 里）：prepare → evaluate → attach，写阶段耗时与失败证据。
+/// 跑一个作业（在 `spawn_blocking` 里）：
+/// build → validate → smoke → measure → perf；写阶段耗时与失败证据（FINAL §7.1）。
+///
+/// 失败映射（FINAL §7.2）：build 失败 -> compilation Failed；smoke/measure 失败 ->
+/// compilation Passed、evaluation Failed；perf 失败只降级 hardware_reason。
 fn execute_one(
     pipeline: &Pipeline,
     mut record: JobRecord,
@@ -738,7 +742,6 @@ fn execute_one(
     environment: Value,
     stderr_tail_chars: usize,
 ) -> JobRecord {
-    let start = Instant::now();
     let queue_wait = record
         .started_at
         .as_deref()
@@ -752,33 +755,36 @@ fn execute_one(
     };
     let mut phase_start = Instant::now();
     let mut evaluating = false;
-    let result = (|| -> anyhow::Result<()> {
-        let prepared = pipeline.prepare(&record.request, &dir)?;
+    let mut func_job = false;
+    let outcome: Result<(), JobFailure> = (|| {
+        let built = pipeline.build(&record.request, &dir)?;
         timings.compiler = Some(phase_start.elapsed().as_secs_f64());
-        record.compilation = Some(prepared.compilation.clone());
-        if record.request.kind != JobKind::Func {
-            evaluating = true;
-            phase_start = Instant::now();
-            let mut request = record.request.clone();
-            request.timeout_secs =
-                (record.request.timeout_secs - start.elapsed().as_secs() as i64).max(0);
-            anyhow::ensure!(request.timeout_secs > 0, "job timeout");
-            let mut evaluation = pipeline.evaluate(&request, &prepared)?;
-            pipeline.attach_hardware(&request, &prepared, &mut evaluation);
-            record.evaluation = Some(evaluation);
+        let compilation = pipeline.compilation_phase(&built).map_err(|error| {
+            JobFailure::run(
+                crate::pipeline::RunFailureKind::Internal,
+                "compilation-phase",
+                json!({"error": error.to_string()}),
+            )
+        })?;
+        record.compilation = Some(compilation);
+        evaluating = true;
+        phase_start = Instant::now();
+        // 冒烟：吸收延迟编译 / 首次调用 / 首次分配（FINAL §7.4）。
+        let smoke = pipeline.smoke(&built)?;
+        if built.request.kind == JobKind::Func {
+            func_job = true;
+            record.evaluation = Some(smoke);
             timings.evaluator = Some(phase_start.elapsed().as_secs_f64());
+            return Ok(());
         }
+        let mut evaluation = pipeline.measure(&built)?;
+        pipeline.perf(&built, &mut evaluation);
+        record.evaluation = Some(evaluation);
+        timings.evaluator = Some(phase_start.elapsed().as_secs_f64());
         Ok(())
     })();
-    if result.is_err() {
-        if evaluating {
-            timings.evaluator = Some(phase_start.elapsed().as_secs_f64());
-        } else {
-            timings.compiler = Some(phase_start.elapsed().as_secs_f64());
-        }
-    }
     record.phase_timings_seconds = Some(timings);
-    match result {
+    match outcome {
         Ok(()) => {
             record.state = if record
                 .evaluation
@@ -790,49 +796,93 @@ fn execute_one(
                 JobState::Done
             };
         }
-        Err(error) => {
-            let message = error.to_string();
-            record.state = if message.contains("timeout") {
-                JobState::Timeout
-            } else {
-                JobState::Failed
-            };
-            let evidence = [
-                "request.json",
-                "candidate.c",
-                "candidate.py",
-                "harness.c",
-                "harness.py",
-                "last-stdout.log",
-                "last-stderr.log",
-            ]
-            .into_iter()
-            .filter_map(|name| artifact(&dir, name).ok())
-            .collect();
-            let failed = PhaseResult {
-                status: PhaseStatus::Failed,
-                details: serde_json::from_value(json!({"error": message})).expect("object details"),
-                artifacts: evidence,
-                hardware: None,
-            };
-            if record.compilation.is_none() {
+        Err(failure) => {
+            let failed =
+                failure_phase(failure.failure.clone(), evidence(&dir)).unwrap_or_else(|error| {
+                    PhaseResult {
+                        status: PhaseStatus::Failed,
+                        details: serde_json::from_value(
+                            json!({"failure": failure.failure, "error": error.to_string()}),
+                        )
+                        .expect("object details"),
+                        artifacts: Vec::new(),
+                        hardware: None,
+                    }
+                });
+            if failure.stage == FailureStage::Build {
                 record.compilation = Some(failed);
             } else {
                 record.evaluation = Some(failed);
             }
-            record.error = Some(message);
+            record.state = if failure.is_timeout() {
+                JobState::Timeout
+            } else {
+                JobState::Failed
+            };
+            record.error = Some(format!(
+                "{} failed: {}",
+                match failure.stage {
+                    FailureStage::Build => "build",
+                    FailureStage::Run => "run",
+                },
+                failure
+            ));
         }
     }
+    // engine 追加 environment（console 的排名分组读 compilation.details.environment）。
     if let Some(compilation) = &mut record.compilation {
         compilation
             .details
             .additional_properties
-            .insert("environment".into(), environment);
+            .entry("environment".into())
+            .or_insert_with(|| environment.clone());
+    }
+    if let Some(evaluation) = &mut record.evaluation {
+        evaluation
+            .details
+            .additional_properties
+            .entry("environment".into())
+            .or_insert_with(|| environment.clone());
+    }
+    // evaluation.json 由 **worker** 写（runtime 禁止写，FINAL §5.1/§5.7）。
+    if let Some(evaluation) = &record.evaluation {
+        let payload = if func_job {
+            json!({"smoke": true})
+        } else {
+            serde_json::to_value(&evaluation.details).unwrap_or(Value::Null)
+        };
+        if let Ok(bytes) = serde_json::to_vec_pretty(&payload) {
+            let _ = std::fs::write(dir.join("evaluation.json"), bytes);
+        }
     }
     let stderr = std::fs::read_to_string(dir.join("last-stderr.log")).unwrap_or_default();
     record.logs = tail_chars(&stderr, stderr_tail_chars);
     record.finished_at = Some(now());
     record
+}
+
+/// 失败时保留的 evidence（FINAL §9.3：request/源/harness/两份 JSON/last-*/build.log）。
+fn evidence(dir: &std::path::Path) -> Vec<rvbench_worker_contract::Artifact> {
+    [
+        "request.json",
+        "candidate.c",
+        "candidate.py",
+        "candidate.cpp",
+        "harness.c",
+        "harness.py",
+        "harness.cpp",
+        "program.json",
+        "compile-manifest.json",
+        "build.log",
+        "replay.sh",
+        "smoke.json",
+        "evaluation.json",
+        "last-stdout.log",
+        "last-stderr.log",
+    ]
+    .into_iter()
+    .filter_map(|name| artifact(dir, name).ok())
+    .collect()
 }
 
 /// 保留字符串最后 `limit` 个字符（`limit` = 0 时不保留）。

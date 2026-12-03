@@ -5,11 +5,13 @@
 
 mod support;
 
-use rvbench_worker_contract::{JobKind, JobState, WorkerSubmission};
-use serde_json::json;
+use rvbench_runtime_interface::RuntimeFailure;
+use rvbench_worker_contract::{JobKind, JobState, PhaseStatus, WorkerSubmission};
+use serde_json::{Value, json};
 
 use support::{
-    BOARD_ID, Scratch, WORKER_ID, assignment_for, build_worker, build_worker_with, sample_request,
+    BOARD_ID, FakeProvider, Scratch, WORKER_ID, assignment_for, build_worker,
+    build_worker_provider, build_worker_with, job_dir, run_direct_job, sample_request,
     start_execution, test_config, wait_terminal,
 };
 
@@ -110,8 +112,9 @@ async fn managed_assignment_writes_the_terminal_event() {
 async fn restart_marks_interrupted_jobs_failed_and_keeps_the_outbox() {
     let data = Scratch::new("restart");
     // First boot: leave one direct and one managed job queued, then "crash".
+    // 显式 drop：data_dir 的独占锁跟着 Worker 句柄释放（测试内重启语义）。
     let (direct_id, managed_id, attempt_id) = {
-        let worker = build_worker(&data);
+        let worker = build_worker_with(test_config(&data)).expect("first boot assembles");
         let executor = worker.executor();
         let direct = executor
             .admit(WorkerSubmission {
@@ -129,15 +132,18 @@ async fn restart_marks_interrupted_jobs_failed_and_keeps_the_outbox() {
             })
             .await
             .unwrap();
-        (
+        let ids = (
             direct.job_id,
             managed.job_id,
             managed.attempt_id.expect("assignment carries an attempt"),
-        )
+        );
+        drop(executor);
+        drop(worker);
+        ids
     };
 
     // Second boot: no silent re-execution; every non-terminal job becomes Failed.
-    let worker = build_worker(&data);
+    let worker = build_worker_with(test_config(&data)).expect("second boot assembles");
     let executor = worker.executor();
     executor.restore_after_restart().await.unwrap();
 
@@ -395,4 +401,211 @@ async fn invalid_claimed_job_is_terminal_and_reported() {
     assert_eq!(replay.job_id, first_job);
     assert_eq!(executor.outbox_events().await.unwrap().len(), 1);
     assert_eq!(executor.records().await.unwrap().len(), 1);
+}
+
+// ---------------------------------------------------------------------------
+// R04 失败映射 / evaluation.json evidence（FINAL §7.2 / §6.5 / §5.7）
+// ---------------------------------------------------------------------------
+
+fn read_json(path: &std::path::Path) -> Value {
+    let bytes =
+        std::fs::read(path).unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
+    serde_json::from_slice(&bytes)
+        .unwrap_or_else(|error| panic!("parse {}: {error}", path.display()))
+}
+
+#[tokio::test]
+async fn func_job_writes_smoke_and_evaluation_json() {
+    let data = Scratch::new("func-evidence");
+    let worker = build_worker(&data);
+    let executor = worker.executor();
+    let record = run_direct_job(&executor, sample_request(JobKind::Func)).await;
+    assert_eq!(record.state, JobState::Done);
+
+    let evaluation = record
+        .evaluation
+        .as_ref()
+        .expect("func job has an evaluation phase");
+    assert_eq!(evaluation.status, PhaseStatus::Passed);
+    assert_eq!(evaluation.details.additional_properties["smoke"], true);
+
+    let dir = job_dir(&data, &record.job_id);
+    assert_eq!(
+        read_json(&dir.join("evaluation.json")),
+        json!({"smoke": true})
+    );
+    assert!(dir.join("smoke.json").is_file());
+    assert!(dir.join("replay.sh").is_file());
+    let replay = std::fs::read_to_string(dir.join("replay.sh")).expect("replay.sh");
+    assert!(replay.contains("RVBENCH_THREADS=1"), "{replay}");
+    assert!(replay.contains("RVBENCH_BACKEND='k3'"), "{replay}");
+}
+
+#[tokio::test]
+async fn performance_evaluation_json_carries_the_flat_manager_fields() {
+    let data = Scratch::new("perf-evaluation");
+    let worker = build_worker(&data);
+    let executor = worker.executor();
+    let request = sample_request(JobKind::Performance);
+    let repetitions = request.repetitions;
+    let record = run_direct_job(&executor, request).await;
+    assert_eq!(record.state, JobState::Done);
+
+    let evaluation = read_json(&job_dir(&data, &record.job_id).join("evaluation.json"));
+    // manager 依赖顶层 runtime / runtime_version / status 分桶（FINAL §5.7）。
+    assert_eq!(evaluation["runtime"], "fake-runtime");
+    assert_eq!(evaluation["runtime_version"], "0.1.0");
+    assert_eq!(evaluation["status"], "stable");
+    assert_eq!(evaluation["kind"], "performance");
+    assert_eq!(evaluation["compilation_excluded"], true);
+    assert_eq!(
+        evaluation["samples_ms"].as_array().map(Vec::len),
+        Some(repetitions as usize)
+    );
+    assert!(evaluation["hardware"].is_object(), "{evaluation}");
+    assert!(evaluation["environment"].is_object(), "{evaluation}");
+}
+
+#[tokio::test]
+async fn measure_failure_fails_evaluation_and_keeps_compilation_passed() {
+    let data = Scratch::new("measure-fail");
+    let provider = FakeProvider {
+        fail_measure: true,
+        ..FakeProvider::new()
+    };
+    let worker = build_worker_provider(&data, Box::new(provider));
+    let executor = worker.executor();
+    let record = run_direct_job(&executor, sample_request(JobKind::Performance)).await;
+    assert_eq!(record.state, JobState::Failed);
+
+    let compilation = record.compilation.as_ref().expect("compilation phase");
+    assert_eq!(compilation.status, PhaseStatus::Passed);
+    let evaluation = record.evaluation.as_ref().expect("evaluation phase");
+    assert_eq!(evaluation.status, PhaseStatus::Failed);
+    assert_eq!(
+        evaluation.details.additional_properties["failure"]["kind"],
+        "run-failed"
+    );
+    assert!(
+        !evaluation
+            .details
+            .additional_properties
+            .contains_key("samples_ms"),
+        "a failed measure must not keep partial samples"
+    );
+    assert!(
+        evaluation.hardware.is_none(),
+        "perf must not run after a failed measure"
+    );
+
+    let written = read_json(&job_dir(&data, &record.job_id).join("evaluation.json"));
+    assert_eq!(written["failure"]["kind"], "run-failed");
+}
+
+#[tokio::test]
+async fn wrong_result_echo_is_a_measurement_invalid_run_failure() {
+    let data = Scratch::new("measure-invalid");
+    let provider = FakeProvider {
+        wrong_echo: true,
+        ..FakeProvider::new()
+    };
+    let worker = build_worker_provider(&data, Box::new(provider));
+    let executor = worker.executor();
+    let record = run_direct_job(&executor, sample_request(JobKind::Performance)).await;
+    assert_eq!(record.state, JobState::Failed);
+    assert_eq!(
+        record.compilation.as_ref().expect("compilation").status,
+        PhaseStatus::Passed
+    );
+    let failure = &record
+        .evaluation
+        .as_ref()
+        .expect("evaluation")
+        .details
+        .additional_properties["failure"];
+    assert_eq!(failure["kind"], "measurement-invalid");
+    assert_eq!(failure["validator_kind"], "measurement-invalid");
+    assert_eq!(failure["check"], "echo-kind");
+}
+
+#[tokio::test]
+async fn result_protocol_mismatch_is_still_a_run_stage_measurement_invalid() {
+    let data = Scratch::new("measure-protocol");
+    let provider = FakeProvider {
+        wrong_protocol_result: true,
+        ..FakeProvider::new()
+    };
+    let worker = build_worker_provider(&data, Box::new(provider));
+    let executor = worker.executor();
+    let record = run_direct_job(&executor, sample_request(JobKind::Performance)).await;
+    assert_eq!(record.state, JobState::Failed);
+    let evaluation = record.evaluation.as_ref().expect("evaluation");
+    assert_eq!(evaluation.status, PhaseStatus::Failed);
+    let failure = &evaluation.details.additional_properties["failure"];
+    // FINAL §5.7：result 校验失败一律 measurement-invalid；细分 check 保留供审计。
+    assert_eq!(failure["kind"], "measurement-invalid");
+    assert_eq!(failure["validator_kind"], "protocol-mismatch");
+    assert_eq!(failure["check"], "protocol");
+    assert_eq!(
+        record.compilation.as_ref().expect("compilation").status,
+        PhaseStatus::Passed
+    );
+}
+
+#[tokio::test]
+async fn build_failure_fails_compilation_and_skips_evaluation() {
+    let data = Scratch::new("build-fail");
+    let provider = FakeProvider::new().with_build_failure(RuntimeFailure::build_failed(
+        "compile",
+        json!({"argv": ["cc", "candidate.c"], "stderr_tail": "boom"}),
+    ));
+    let worker = build_worker_provider(&data, Box::new(provider));
+    let executor = worker.executor();
+    let record = run_direct_job(&executor, sample_request(JobKind::Performance)).await;
+    assert_eq!(record.state, JobState::Failed);
+
+    let compilation = record.compilation.as_ref().expect("compilation phase");
+    assert_eq!(compilation.status, PhaseStatus::Failed);
+    assert_eq!(
+        compilation.details.additional_properties["failure"]["kind"],
+        "build-failed"
+    );
+    assert_eq!(
+        compilation.details.additional_properties["failure"]["check"],
+        "compile"
+    );
+    assert!(
+        record.evaluation.is_none(),
+        "build failure must not evaluate"
+    );
+    assert!(
+        !job_dir(&data, &record.job_id)
+            .join("evaluation.json")
+            .exists()
+    );
+    assert!(
+        record
+            .error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("build failed"),
+        "{}",
+        record.error.unwrap_or_default()
+    );
+}
+
+#[tokio::test]
+async fn build_timeout_maps_to_the_timeout_state() {
+    let data = Scratch::new("build-timeout");
+    let provider =
+        FakeProvider::new().with_build_failure(RuntimeFailure::timeout("compile", 300_000));
+    let worker = build_worker_provider(&data, Box::new(provider));
+    let executor = worker.executor();
+    let record = run_direct_job(&executor, sample_request(JobKind::Performance)).await;
+    assert_eq!(record.state, JobState::Timeout);
+    let compilation = record.compilation.as_ref().expect("compilation phase");
+    assert_eq!(
+        compilation.details.additional_properties["failure"]["kind"],
+        "build-timeout"
+    );
 }

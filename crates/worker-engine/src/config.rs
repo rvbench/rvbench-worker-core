@@ -29,6 +29,37 @@ fn default_allow_claim() -> bool {
     true
 }
 
+/// 部署级的 worker 执行配置（R04；INTERFACES §4.3 / lead 冻结补充 2）。
+///
+/// - `threads`：effective requested_threads（1–8），经 `RVBENCH_THREADS` 注入，
+///   并用于校验 `program.json.requested_threads` / `result.requested_threads`；
+/// - `backend`：runtime 命名空间（如 `spacemit-k3`，FINAL §5.3 示例）。wire 的
+///   `JobRequest.backend` 是 `k3`，但 `program.json.backend` / `RVBENCH_BACKEND` /
+///   `result.backend` 用这个命名空间；未配置时回退到 metal 的 wire backend 字符串。
+///
+/// K3 部署在配置里显式写 `worker.threads = 8` / `worker.backend = "spacemit-k3"`。
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct WorkerConfig {
+    /// effective requested_threads（1–8）。
+    pub threads: u8,
+    /// runtime backend 命名空间（None = 回退 wire backend 字符串）。
+    pub backend: Option<String>,
+}
+
+fn default_threads() -> u8 {
+    1
+}
+
+impl Default for WorkerConfig {
+    fn default() -> Self {
+        Self {
+            threads: default_threads(),
+            backend: None,
+        }
+    }
+}
+
 /// 采集开关与预算。全部有默认值，老配置不写也能跑。
 ///
 /// 从旧 worker 的 `hw::HwConfig` 原样迁入：采集机制在 metal-interface，
@@ -146,9 +177,36 @@ pub struct EngineConfig {
     /// 硬件采集预算。新键名是 `hw`；`hw_metrics` 是旧配置的别名。
     #[serde(default, alias = "hw_metrics")]
     pub hw: HwConfig,
+    /// env.json 的安装根目录（`envs_root/<env_dir>/env.json`）。
+    ///
+    /// 启动期 discover_installs；缺失 env 的 runtime 标 not-ready（alpha 不崩溃）。
+    /// vendor 部署配置（如 `vendors/spacemit/config.example.json`）会显式给出。
+    #[serde(default)]
+    pub envs_root: Option<PathBuf>,
+    /// 部署级 worker 执行配置（threads / runtime backend 命名空间）。
+    #[serde(default)]
+    pub worker: WorkerConfig,
     /// 部署声明的运行期 flag（Phase 5 注册表校验，未知 key 是启动错误）。
     #[serde(default)]
     pub flags: FlagsConfig,
+}
+
+impl EngineConfig {
+    /// 部署配置的静态校验（装配期 fail closed）。
+    pub fn validate_worker(&self) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            (1..=8).contains(&self.worker.threads),
+            "worker.threads must be in 1..=8 (got {})",
+            self.worker.threads
+        );
+        if let Some(backend) = &self.worker.backend {
+            anyhow::ensure!(
+                !backend.trim().is_empty(),
+                "worker.backend must not be blank when set"
+            );
+        }
+        Ok(())
+    }
 }
 
 impl Default for EngineConfig {
@@ -168,6 +226,8 @@ impl Default for EngineConfig {
             capacity: default_capacity(),
             allow_claim: default_allow_claim(),
             hw: HwConfig::default(),
+            envs_root: None,
+            worker: WorkerConfig::default(),
             flags: FlagsConfig::default(),
         }
     }
@@ -265,6 +325,41 @@ mod tests {
             config.engine.flags.entries["executor.accept_direct"],
             json!(true)
         );
+    }
+
+    #[test]
+    fn worker_section_defaults_to_single_thread_and_wire_backend() {
+        let config: EngineConfig = serde_json::from_value(json!({"listen": "x"})).unwrap();
+        assert_eq!(config.worker.threads, 1);
+        assert!(config.worker.backend.is_none());
+        assert!(config.envs_root.is_none());
+
+        let parsed: EngineConfig = serde_json::from_value(json!({
+            "envs_root": "/opt/rvbench/envs",
+            "worker": {"threads": 8, "backend": "spacemit-k3"}
+        }))
+        .unwrap();
+        assert_eq!(
+            parsed.envs_root.as_deref(),
+            Some(std::path::Path::new("/opt/rvbench/envs"))
+        );
+        assert_eq!(parsed.worker.threads, 8);
+        assert_eq!(parsed.worker.backend.as_deref(), Some("spacemit-k3"));
+
+        // 未知 worker 键是配置错误（部署期 fail closed）。
+        assert!(
+            serde_json::from_value::<EngineConfig>(json!({"worker": {"threds": 8}})).is_err(),
+            "worker section must reject typos"
+        );
+        // threads 超出 1..=8 在装配期拒绝（validate_worker）。
+        let mut config = EngineConfig::default();
+        config.worker.threads = 0;
+        assert!(config.validate_worker().is_err());
+        config.worker.threads = 9;
+        assert!(config.validate_worker().is_err());
+        config.worker.threads = 8;
+        config.worker.backend = Some("  ".to_string());
+        assert!(config.validate_worker().is_err());
     }
 
     #[test]
