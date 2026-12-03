@@ -1,13 +1,16 @@
-//! 厂家配置：`SpacemitConfig` = engine 通用段（`#[serde(flatten)]`）+ `board` 段 +
-//! provider 块（PLAN v3 §7.1 / §7.2 / §7.6）。
+//! 厂家配置：`SpacemitConfig` = engine 通用段（`#[serde(flatten)]`）+ `board` 段
+//! （PLAN v3 §7.1 / §7.2）。
 //!
 //! - `board.chip` 是新格式；`board.backend` 只做低成本归一，旧文件顶层 `backend` 块
 //!   （`backend.backend`）不逐字兼容（PLAN §18 R-1）。
-//! - provider：`llvm` 已实现（`providers/llvm.rs`）；`triton` / `ruyi` 只有类型骨架，
-//!   配置了一律由 `vendor::providers()` 显式报错，等 W40。
+//! - **provider 块已从 worker-core 移除**（R02，FINAL §1.1/§1.6）：`llvm` / `triton` /
+//!   `ruyi` 配置属具体 runtime 实现，由 `runtime-spine-runtime` 的 runtime-host 在
+//!   fork（R05）里声明；本仓只保留板级事实。配置里出现这些旧块会被显式拒绝（避免
+//!   "配了但没生效"的静默失败）。
 
 use std::collections::BTreeMap;
 
+use rvbench_worker_cli::anyhow;
 use rvbench_worker_cli::engine::EngineConfig;
 use rvbench_worker_cli::serde::{Deserialize, Serialize};
 use rvbench_worker_cli::serde_json;
@@ -65,69 +68,11 @@ impl SpacemitBoardConfig {
     }
 }
 
-/// LLVM native-C provider 配置（旧 `EpConfig`，模块名已改为 `llvm`）。
-///
-/// 校验与 op 收窄在 `providers/llvm.rs`（`LlvmConfig::validate` / `LlvmConfig::ops`）：
-/// wire id 由 `LlvmConfig.id` 注入，缺省 `llvm`（PLAN v3 §9.2 Track C）。
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(crate = "rvbench_worker_cli::serde", deny_unknown_fields)]
-pub struct LlvmConfig {
-    /// C 编译器（`gcc` / `clang`）。
-    pub cc: String,
-    /// 可选：收窄 harness 能派发的 op 集（只能比 `adapters/native.c` 少，不能多）。
-    #[serde(default)]
-    pub ops: Option<Vec<String>>,
-    /// wire runtime id。PLAN v3 §7.6 / W40：共享 provider 的 id 由 vendor 配置注入，
-    /// 不再从 contract 常量硬取（为 Track C 的 `llvm` 一次切换铺路）。
-    ///
-    /// 缺省 = `DEFAULT_RUNTIME_ID`（`llvm`，Track C 的一次切换落点）。
-    #[serde(default)]
-    pub id: Option<String>,
-}
-
-impl LlvmConfig {
-    /// 惯用构造器（单测/骨架用）：只给 cc，其余取默认。
-    pub fn new(cc: impl Into<String>) -> Self {
-        Self {
-            cc: cc.into(),
-            ops: None,
-            id: None,
-        }
-    }
-
-    /// effective wire runtime id。
-    pub fn runtime_id(&self) -> &str {
-        self.id
-            .as_deref()
-            .unwrap_or(crate::providers::llvm::DEFAULT_RUNTIME_ID)
-    }
-}
-
-/// Triton provider 配置骨架（旧 `TritonConfig`）。**本轮不实现 provider**。
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(crate = "rvbench_worker_cli::serde", deny_unknown_fields)]
-pub struct TritonConfig {
-    /// triton venv 的解释器。
-    pub python: String,
-    /// 该安装的栈版本（major.minor.patch）。
-    pub version: String,
-    /// 该安装可以声明的 op 集。
-    pub ops: Vec<String>,
-}
-
-/// Ruyi provider 配置骨架。provider 已外置（`rvbench-ruyi-runtime`），
-/// 字段待 Track C 对齐；这里只保证任意 JSON 形状都能被接住，不做校验。
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(crate = "rvbench_worker_cli::serde", transparent)]
-pub struct RuyiConfig {
-    pub raw: serde_json::Value,
-}
-
-/// 厂家完整配置：engine 通用段（flatten）+ board + provider 块（PLAN §5.4 / §7.1）。
+/// 厂家完整配置：engine 通用段（flatten）+ board 段（PLAN §5.4 / §7.1）。
 ///
 /// `EngineConfig` 不 `deny_unknown_fields` 是 flatten 的前提（它要能忽略厂家自己的键）；
-/// 反过来，厂家自己的键（board/llvm/triton/ruyi）由这里消费，typo 不会被 engine 接住——
-/// 顶层没有 `deny_unknown_fields` 是兼容旧配置的折中，board 段内部仍然严格。
+/// 反过来，厂家自己的键（board）由这里消费，typo 不会被 engine 接住——顶层没有
+/// `deny_unknown_fields` 是兼容旧配置的折中，board 段内部仍然严格。
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(crate = "rvbench_worker_cli::serde")]
 pub struct SpacemitConfig {
@@ -140,35 +85,39 @@ pub struct SpacemitConfig {
     /// 显式接住它是为了"启动失败并提示"而不是被 flatten 静默忽略；见
     /// [`SpacemitConfig::reject_removed_blocks`]。
     #[serde(default)]
-    pub ep: Option<rvbench_worker_cli::serde_json::Value>,
+    pub ep: Option<serde_json::Value>,
     /// **已删除**的旧顶层 `backend` 块（旧 worker 的芯片 + provider 容器）。
     #[serde(default)]
-    pub backend: Option<rvbench_worker_cli::serde_json::Value>,
-    /// LLVM native-C 安装（新格式；旧名 `ep`）。
+    pub backend: Option<serde_json::Value>,
+    /// **已删除**的 `llvm` provider 块（R02 起 worker-core 不携带 runtime 实现）。
     #[serde(default)]
-    pub llvm: Option<LlvmConfig>,
-    /// Triton 安装（本轮未实现，配置即启动失败）。
+    pub llvm: Option<serde_json::Value>,
+    /// **已删除**的 `triton` provider 块（同上）。
     #[serde(default)]
-    pub triton: Option<TritonConfig>,
-    /// Ruyi 安装（本轮未实现，配置即启动失败）。
+    pub triton: Option<serde_json::Value>,
+    /// **已删除**的 `ruyi` provider 块（同上）。
     #[serde(default)]
-    pub ruyi: Option<RuyiConfig>,
+    pub ruyi: Option<serde_json::Value>,
 }
 
 impl SpacemitConfig {
-    /// Track C 的显式拒绝：旧 `ep` / 顶层 `backend` 块必须**启动失败并提示**，
-    /// 不静默忽略（PLAN §9.2 / TICKETS W71 验收）。
+    /// 旧配置块的显式拒绝：不静默忽略（PLAN §3.2 / §9.2）。
     ///
     /// 调用点：`SpacemitVendor::open` 与 `SpacemitVendor::providers`（装配早期）。
-    pub fn reject_removed_blocks(&self) -> rvbench_worker_cli::anyhow::Result<()> {
+    pub fn reject_removed_blocks(&self) -> anyhow::Result<()> {
         if self.ep.is_some() {
-            rvbench_worker_cli::anyhow::bail!(
-                "配置块 `ep` 已删除（PLAN v3 §9.2 Track C：`spacemit-ep` → `llvm`，D4 一次切换、不保留别名）：                 把 `ep` 块改名为 `llvm`，并把 `canonical_implementation` 等旧字段删掉"
+            anyhow::bail!(
+                "配置块 `ep` 已删除（PLAN v3 §9.2 Track C：`spacemit-ep` → `llvm`，D4 一次切换、不保留别名）；worker-core 也不再携带 provider 配置：删除 `ep` 块，runtime 由 runtime-host 注入"
             );
         }
         if self.backend.is_some() {
-            rvbench_worker_cli::anyhow::bail!(
-                "配置块 `backend` 已删除（旧 worker 的芯片 + provider 容器）：                 改用顶层 `board.chip = \"spacemit-k3\"` 与 `llvm` / `triton` / `ruyi` 块；                 采集预算用 `hw` 块"
+            anyhow::bail!(
+                "配置块 `backend` 已删除（旧 worker 的芯片 + provider 容器）：改用顶层 `board.chip = \"spacemit-k3\"` 与 `hw` 块；runtime 由 runtime-host 注入"
+            );
+        }
+        if self.llvm.is_some() || self.triton.is_some() || self.ruyi.is_some() {
+            anyhow::bail!(
+                "provider 配置块（llvm / triton / ruyi）已从 worker-core 移除（FINAL §1.1/§1.6）：worker-core 只含板级 Metal；真实 runtime 由 runtime-spine-runtime 的 runtime-host 注入，fork 在 R05 里声明"
             );
         }
         Ok(())
@@ -246,7 +195,6 @@ mod tests {
             .expect_err("ep block must be rejected");
         let message = error.to_string();
         assert!(message.contains("ep"), "{message}");
-        assert!(message.contains("llvm"), "{message}");
         assert!(message.contains("已删除"), "{message}");
 
         // 旧顶层 backend 块（旧 worker 的芯片 + provider 容器）同样必须失败。
@@ -262,34 +210,23 @@ mod tests {
         assert!(message.contains("board.chip"), "{message}");
         assert!(message.contains("已删除"), "{message}");
 
-        // 新格式（board.chip + llvm 块）通过。
-        let new_format: SpacemitConfig = serde_json::from_str(
+        // provider 块（llvm/triton/ruyi）也从 worker-core 移除了：配置即启动失败。
+        let old_llvm: SpacemitConfig = serde_json::from_str(
             r#"{"listen":"127.0.0.1:18802","board":{"chip":"spacemit-k3"},"llvm":{"cc":"gcc"}}"#,
         )
-        .expect("new format parses");
+        .expect("lenient parse so the error can name the key");
+        let error = old_llvm
+            .reject_removed_blocks()
+            .expect_err("llvm block must be rejected");
+        assert!(error.to_string().contains("provider 配置块"), "{error}");
+
+        // 新格式（只有 board.chip）通过。
+        let new_format: SpacemitConfig =
+            serde_json::from_str(r#"{"listen":"127.0.0.1:18802","board":{"chip":"spacemit-k3"}}"#)
+                .expect("new format parses");
         new_format
             .reject_removed_blocks()
             .expect("new format must pass");
-    }
-
-    #[test]
-    fn provider_config_skeletons_deserialize() {
-        let llvm: LlvmConfig = serde_json::from_str(r#"{"cc": "gcc"}"#).expect("llvm");
-        assert_eq!(llvm.cc, "gcc");
-        assert_eq!(llvm.ops, None);
-        let triton: TritonConfig =
-            serde_json::from_str(r#"{"python": "python3", "version": "0.3.1", "ops": ["add"]}"#)
-                .expect("triton");
-        assert_eq!(triton.version, "0.3.1");
-        let ruyi: RuyiConfig =
-            serde_json::from_str(r#"{"program": "ruyi", "ops": ["add"]}"#).expect("ruyi");
-        assert_eq!(ruyi.raw["program"], "ruyi");
-        // provider 块允许缺省（本轮实现属 W40）。
-        assert!(
-            serde_json::from_str::<Option<LlvmConfig>>("null")
-                .expect("null")
-                .is_none()
-        );
     }
 
     #[test]
@@ -303,8 +240,7 @@ mod tests {
                 "delivery": "pull",
                 "manager": null,
                 "hw": {"samples": 2},
-                "board": {"chip": "spacemit-k3"},
-                "llvm": {"cc": "gcc", "ops": ["add"]}
+                "board": {"chip": "spacemit-k3"}
             }"#,
         )
         .expect("spacemit config");
@@ -313,11 +249,8 @@ mod tests {
         assert_eq!(config.engine.hw.samples, 2);
         assert!(config.engine.manager.is_none());
         assert_eq!(config.board.chip_id(), Some("spacemit-k3"));
-        let llvm = config.llvm.expect("llvm block");
-        assert_eq!(llvm.cc, "gcc");
-        assert_eq!(llvm.ops, Some(vec!["add".to_string()]));
-        assert!(config.triton.is_none());
-        assert!(config.ruyi.is_none());
+        assert!(config.ep.is_none());
+        assert!(config.backend.is_none());
     }
 
     #[test]
@@ -328,7 +261,6 @@ mod tests {
         assert!(config.engine.hw.enabled, "HwConfig defaults after flatten");
         assert_eq!(config.engine.poll_interval_secs, 2);
         assert_eq!(config.engine.capacity, 1);
-        assert!(config.llvm.is_none());
         assert!(config.board.cpus.is_none());
     }
 
@@ -344,8 +276,9 @@ mod tests {
         assert!(config.engine.manager.is_none(), "manager:null = standalone");
         assert_eq!(config.engine.kinds.as_ref().map(Vec::len), Some(3));
         assert_eq!(config.engine.hw.samples, 3);
-        assert_eq!(config.llvm.expect("llvm block").cc, "gcc");
-        assert!(config.triton.is_none());
-        assert!(config.ruyi.is_none());
+        assert!(config.llvm.is_none(), "provider config belongs to the fork");
+        config
+            .reject_removed_blocks()
+            .expect("example uses the new format");
     }
 }

@@ -1,9 +1,12 @@
 //! 芯片清单 + 打开函数（PLAN v3 §5.4 / §5.6）。
 //!
-//! 厂家最小契约是两个符号（providers() 的配置类型见 [`crate::config`]，实现属 W40）：
-//! [`CHIPS`] 与 [`open`]。`open()` 的失败必须显式：Planned 芯片报 [`ChipUnsupported`]、
-//! 未编入报 [`ChipNotCompiled`]、没有 wire 身份报 [`WireBackendMissing`]。
-//! **禁止回退 K3**：三条错误路径都不会借用别的芯片的 profile / Metal。
+//! 厂家最小契约是 [`CHIPS`] / [`open`] / [`providers`] 三个符号。`open()` 的失败必须显式：
+//! Planned 芯片报 [`ChipUnsupported`]、未编入报 [`ChipNotCompiled`]、没有 wire 身份报
+//! [`WireBackendMissing`]。**禁止回退 K3**：三条错误路径都不会借用别的芯片的 profile / Metal。
+//!
+//! R02 起 worker-core 不携带具体 runtime 实现（FINAL §1.1/§1.6）：`providers()` 恒返回空
+//! 列表（与 zhihe/sophgo 的 Planned 骨架同口径）；真实 runtime 由 runtime-spine-runtime 的
+//! runtime-host 注入，fork（R05）在 `vendors/spacemit` 里声明 llvm/triton。
 
 use rvbench_worker_cli::anyhow::{self, Result};
 use rvbench_worker_cli::metal::{BoardProfile, ChipDescriptor, ChipStatus, Metal};
@@ -12,8 +15,6 @@ use rvbench_worker_cli::runtime::RuntimeProvider;
 use crate::chips::{self, CapturePlan};
 use crate::config::{SpacemitBoardConfig, SpacemitConfig};
 use crate::metal::SpacemitMetal;
-#[cfg(feature = "provider-llvm")]
-use crate::providers::llvm::Llvm;
 
 /// 厂家 id（与 vendor.toml 的 name 一致）。
 pub const VENDOR: &str = "spacemit";
@@ -116,40 +117,13 @@ pub fn open_with(
     )))
 }
 
-/// 按配置里 provider 块的 presence 构建 provider 列表（PLAN v3 §5.4 / §7.2）。
+/// 本部署声明的 provider 列表：worker-core 版本为空（真实 runtime 在 fork 注入）。
 ///
-/// 本轮只实现 `llvm`（旧 `spacemit-ep`）：`triton` / `ruyi` 块一旦配置就显式报错，
-/// 不静默忽略（PLAN §3.2：编了没配 / 配了没编都必须启动期失败，而不是静默降级）。
+/// FINAL §1.1/§1.6：worker-core 放共享内核，不放 llvm/triton/spine 实现；真实的
+/// `llvm` provider 由 runtime-spine-runtime 的 runtime-host 提供，由 fork（R05）在
+/// 本文件组装。旧配置块（ep/backend/llvm/triton/ruyi）仍显式拒绝，不静默忽略。
 pub fn providers(config: &SpacemitConfig) -> Result<Vec<Box<dyn RuntimeProvider>>> {
-    if config.triton.is_some() {
-        anyhow::bail!(
-            "triton provider 尚未实现（W40 外置）：先删除配置里的 triton 块，或等 W40 落地"
-        );
-    }
-    if config.ruyi.is_some() {
-        anyhow::bail!("ruyi provider 尚未实现（外置 crates 未接入）：先删除配置里的 ruyi 块");
-    }
-    llvm_providers(config)
-}
-
-/// `provider-llvm` 编入时构建 llvm provider；未编入时配置里写了 `llvm` 块必须启动失败。
-#[cfg(feature = "provider-llvm")]
-fn llvm_providers(config: &SpacemitConfig) -> Result<Vec<Box<dyn RuntimeProvider>>> {
-    match &config.llvm {
-        Some(llvm) => Ok(vec![Box::new(Llvm::new(llvm.clone())?)]),
-        None => Ok(Vec::new()),
-    }
-}
-
-/// `provider-llvm` 未编入：配置写了 `llvm` 块就显式报错，不静默忽略（PLAN §3.2）。
-#[cfg(not(feature = "provider-llvm"))]
-fn llvm_providers(config: &SpacemitConfig) -> Result<Vec<Box<dyn RuntimeProvider>>> {
-    if let Some(llvm) = &config.llvm {
-        let _ = llvm;
-        anyhow::bail!(
-            "llvm provider 未编入本二进制：重新构建并启用 provider-llvm feature（厂家依赖面仍只有 cli）"
-        );
-    }
+    config.reject_removed_blocks()?;
     Ok(Vec::new())
 }
 
@@ -430,68 +404,22 @@ mod tests {
     }
 
     #[test]
-    fn providers_without_a_stack_is_empty() {
-        let providers =
+    fn providers_are_empty_for_the_shared_kernel() {
+        // worker-core 不携带 runtime 实现：providers() 恒为空（真实 runtime 在 fork 注入）。
+        let declared =
             providers(&spacemit_config(r#"{"board": {"chip": "spacemit-k3"}}"#)).expect("no stack");
-        assert!(providers.is_empty());
-    }
+        assert!(declared.is_empty());
 
-    #[cfg(feature = "provider-llvm")]
-    #[test]
-    fn configured_llvm_builds_the_native_c_provider() {
-        let config =
-            spacemit_config(r#"{"board": {"chip": "spacemit-k3"}, "llvm": {"cc": "gcc"}}"#);
-        let providers = providers(&config).expect("llvm provider");
-        assert_eq!(providers.len(), 1);
-        // Track C：wire id 一次切到 llvm；C4 后 ABI 由 provider 自己声明。
-        assert_eq!(providers[0].id(), "llvm");
-        assert_eq!(providers[0].entry_abi(), "c");
-        assert_eq!(providers[0].source_kinds().len(), 1);
-    }
-
-    #[test]
-    fn configured_triton_is_an_explicit_error_not_a_silent_ignore() {
-        let config = spacemit_config(
-            r#"{"board": {"chip": "spacemit-k3"},
-                "triton": {"python": "python3", "version": "0.3.1", "ops": ["add"]}}"#,
-        );
-        let error = providers(&config).err().expect("triton must fail");
-        let message = error.to_string();
-        assert!(message.contains("triton"), "{message}");
-        assert!(message.contains("W40"), "{message}");
-    }
-
-    #[test]
-    fn configured_ruyi_is_an_explicit_error() {
-        let config =
-            spacemit_config(r#"{"board": {"chip": "spacemit-k3"}, "ruyi": {"program": "ruyi"}}"#);
-        let error = providers(&config).err().expect("ruyi must fail");
-        assert!(error.to_string().contains("ruyi"), "{error}");
-    }
-
-    /// PLAN §3.2：配置写了 llvm 但二进制没编入 provider-llvm → 启动失败并提示重新构建，
-    /// 不静默忽略。用 feature 关掉时这条路径才有意义。
-    #[cfg(not(feature = "provider-llvm"))]
-    #[test]
-    fn configured_llvm_without_the_feature_is_an_explicit_error() {
-        let config =
-            spacemit_config(r#"{"board": {"chip": "spacemit-k3"}, "llvm": {"cc": "gcc"}}"#);
-        let error = providers(&config)
-            .err()
-            .expect("llvm must fail when not compiled");
-        let message = error.to_string();
-        assert!(message.contains("llvm"), "{message}");
-        assert!(message.contains("未编入"), "{message}");
-    }
-
-    #[cfg(feature = "provider-llvm")]
-    #[test]
-    fn widened_llvm_op_table_is_rejected_by_providers() {
-        let config = spacemit_config(
-            r#"{"board": {"chip": "spacemit-k3"},
-                "llvm": {"cc": "gcc", "ops": ["softmax"]}}"#,
-        );
-        let error = providers(&config).err().expect("widened ops must fail");
-        assert!(error.to_string().contains("not dispatched"), "{error}");
+        // 旧 provider 配置块（llvm/triton/ruyi）不能被静默忽略，必须启动期失败。
+        for block in [
+            r#"{"board": {"chip": "spacemit-k3"}, "llvm": {"cc": "gcc"}}"#,
+            r#"{"board": {"chip": "spacemit-k3"}, "triton": {"python": "python3"}}"#,
+            r#"{"board": {"chip": "spacemit-k3"}, "ruyi": {"program": "ruyi"}}"#,
+        ] {
+            let error = providers(&spacemit_config(block))
+                .err()
+                .expect("removed provider blocks must fail");
+            assert!(error.to_string().contains("provider 配置块"), "{error}");
+        }
     }
 }

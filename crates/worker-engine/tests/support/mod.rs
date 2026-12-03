@@ -301,4 +301,6 @@ pub fn run_fake(metal: &FakeMetal) -> String {
             env: &[],
         })
         .expect("fake metal runs any command")
+        .trim()
+        .to_string()
 }

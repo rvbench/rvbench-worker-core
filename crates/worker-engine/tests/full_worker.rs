@@ -13,7 +13,7 @@ use anyhow::Result;
 use rvbench_metal_interface::testing::FakeMetal;
 use rvbench_metal_interface::{
     BoardProfile, Capture, CaptureBudget, ChipDescriptor, ChipStatus, CommandHost, HostFacts,
-    Invocation, Metal,
+    Invocation, Metal, OutputLimits, ProcessOutput,
 };
 use rvbench_worker_contract::JobKind;
 use rvbench_worker_engine::WorkerBuilder;
@@ -172,8 +172,12 @@ const PLANNED_CHIP: ChipDescriptor = ChipDescriptor::new(
 struct MismatchedMetal(FakeMetal);
 
 impl CommandHost for MismatchedMetal {
-    fn run(&self, invocation: &Invocation<'_>) -> Result<String> {
-        self.0.run(invocation)
+    fn run_captured(
+        &self,
+        invocation: &Invocation<'_>,
+        limits: OutputLimits,
+    ) -> Result<ProcessOutput> {
+        self.0.run_captured(invocation, limits)
     }
 }
 
@@ -199,8 +203,12 @@ impl Metal for MismatchedMetal {
 struct PlannedMetal(FakeMetal);
 
 impl CommandHost for PlannedMetal {
-    fn run(&self, invocation: &Invocation<'_>) -> Result<String> {
-        self.0.run(invocation)
+    fn run_captured(
+        &self,
+        invocation: &Invocation<'_>,
+        limits: OutputLimits,
+    ) -> Result<ProcessOutput> {
+        self.0.run_captured(invocation, limits)
     }
 }
 

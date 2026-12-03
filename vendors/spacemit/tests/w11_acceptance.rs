@@ -146,25 +146,25 @@ fn legacy_board_backend_key_still_opens_k3() {
     assert_eq!(metal.descriptor().id, "spacemit-k3");
 }
 
-#[cfg(all(feature = "chip-k3", feature = "provider-llvm"))]
+#[cfg(feature = "chip-k3")]
 #[test]
 fn config_example_json_parses_into_a_spacemit_config_and_yields_the_k3_profile() {
     let text = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/config.example.json"))
         .expect("config.example.json must exist");
-    // 完整新格式：engine 通用段 flatten + board.chip = "spacemit-k3" + llvm 块。
+    // 完整新格式：engine 通用段 flatten + board.chip = "spacemit-k3"（无 provider 块）。
     let config: SpacemitConfig =
         rvbench_worker_cli::serde_json::from_str(&text).expect("example must parse");
     assert_eq!(config.board.chip_id(), Some("spacemit-k3"));
     assert!(config.engine.manager.is_none(), "manager:null = standalone");
     assert_eq!(config.engine.listen.as_deref(), Some("0.0.0.0:18802"));
     assert_eq!(config.engine.hw.samples, 3);
-    assert!(config.triton.is_none());
-    assert!(config.ruyi.is_none());
 
-    // 例子里的 llvm 块能构建出 provider（wire id 仍是旧 constant，Q9）。
+    // worker-core 不携带 runtime 实现：providers() 恒为空（真实 runtime 在 fork 注入）。
     let providers = vendor::providers(&config).expect("example must build its providers");
-    assert_eq!(providers.len(), 1);
-    assert_eq!(providers[0].id(), "llvm");
+    assert!(
+        providers.is_empty(),
+        "worker-core has no provider implementation"
+    );
 
     let metal = vendor::open(&config.board).expect("example board opens K3");
     metal
@@ -174,17 +174,18 @@ fn config_example_json_parses_into_a_spacemit_config_and_yields_the_k3_profile()
     assert_eq!(metal.profile().topology.cpus_total, 16);
 }
 
+/// PLAN §3.2：旧 provider 配置块必须启动失败，不能静默忽略（R02：worker-core 无 provider）。
 #[test]
-fn configured_triton_is_an_explicit_startup_error() {
-    // PLAN §3.2：配置写了但没实现的 provider 必须启动失败，不能静默忽略。
+fn removed_provider_blocks_are_an_explicit_startup_error() {
     let config: SpacemitConfig = rvbench_worker_cli::serde_json::from_str(
         r#"{"board": {"chip": "spacemit-k3"},
-            "triton": {"python": "python3", "version": "0.3.1", "ops": ["add"]}}"#,
+            "llvm": {"cc": "gcc"}}"#,
     )
     .expect("config parses");
-    let error = vendor::providers(&config).err().expect("triton must fail");
-    assert!(error.to_string().contains("triton"), "{error}");
-    assert!(error.to_string().contains("W40"), "{error}");
+    let error = vendor::providers(&config)
+        .err()
+        .expect("removed provider config must fail");
+    assert!(error.to_string().contains("provider 配置块"), "{error}");
 }
 
 #[cfg(feature = "chip-k1")]

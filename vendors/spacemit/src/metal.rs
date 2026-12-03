@@ -1,8 +1,8 @@
 //! SpacemiT 通用 metal 实现：命令执行、capture 调度、Affinity（PLAN v3 §7.3 / §5.5）。
 //!
 //! 板级差异在 `chips/*.rs`；这里只放"怎么跑命令 / 怎么跑 perf"的通用机制：
-//! - `CommandHost::run`：沿用旧 `hardware.rs` 的 command/child 语义（板级 env 合并、cwd、
-//!   timeout、写 last-stdout.log / last-stderr.log）；
+//! - `CommandHost::run_captured`：沿用旧 `hardware.rs` 的 command/child 语义（板级 env 合并、
+//!   cwd、timeout、有界输出、写 last-stdout.log / last-stderr.log）；
 //! - `Affinity`：AI-thread 版本（旧 `hardware.rs:90-100` 的脚本原样迁入）；
 //! - `Metal::capture`：通用 perf 采集机制（旧 `hw/mod.rs` + `hw/perf.rs`），事件表与
 //!   派生公式来自芯片模块（板级事件表是数据）。
@@ -20,7 +20,7 @@ use rvbench_worker_cli::metal::capture::CaptureScope;
 use rvbench_worker_cli::metal::{
     Affinity, AffinityPlan, AffinityRequest, BoardProfile, Capture, CaptureBudget, ChipDescriptor,
     Cluster, ClusterCapture, CommandHost, CounterDecl, CounterValue, DerivedValue, HostFacts,
-    Invocation, Metal, process,
+    Invocation, Metal, OutputLimits, ProcessOutput, process,
 };
 use rvbench_worker_cli::serde_json::Value;
 
@@ -439,24 +439,22 @@ impl SpacemitMetal {
 }
 
 impl CommandHost for SpacemitMetal {
-    fn run(&self, invocation: &Invocation<'_>) -> Result<String> {
+    /// 绑核后跑命令，返回有界捕获的输出；超时/非零退出交给调用方分类（FINAL §7.2）。
+    ///
+    /// 旧 `hardware.rs::command` 的落盘语义保留：每次调用覆盖 `last-stdout.log` /
+    /// `last-stderr.log`（FINAL §5.1 的 Metal 产物）。
+    fn run_captured(
+        &self,
+        invocation: &Invocation<'_>,
+        limits: OutputLimits,
+    ) -> Result<ProcessOutput> {
         let request = AffinityRequest::default();
         let mut command = self.command_for(invocation, &request);
         let timeout = invocation.timeout.max(Duration::from_secs(1));
-        let out = process::run(&mut command, timeout)?;
-        // 旧 `hardware.rs::command`：先落盘最后一条命令的输出，再做失败判定。
+        let out = process::run_bounded(&mut command, timeout, limits)?;
         std::fs::write(invocation.dir.join("last-stdout.log"), &out.stdout)?;
         std::fs::write(invocation.dir.join("last-stderr.log"), &out.stderr)?;
-        if out.timed_out {
-            anyhow::bail!("process timeout after {}s", timeout.as_secs());
-        }
-        anyhow::ensure!(
-            out.code == 0,
-            "process exit {}: {}",
-            out.code,
-            out.stderr.chars().take(4000).collect::<String>()
-        );
-        Ok(out.stdout)
+        Ok(out)
     }
 }
 

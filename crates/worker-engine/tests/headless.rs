@@ -10,7 +10,7 @@ use anyhow::Result;
 use rvbench_metal_interface::testing::FakeMetal;
 use rvbench_metal_interface::{
     BoardProfile, Capture, CaptureBudget, ChipDescriptor, ChipStatus, CommandHost, Deadline,
-    HostFacts, Invocation, Metal, Requirement,
+    HostFacts, Invocation, Metal, OutputLimits, ProcessOutput, Requirement,
 };
 use rvbench_runtime_interface::{Bench, Prepared, Probe, RuntimeProvider, phase};
 use rvbench_worker_contract::{
@@ -457,8 +457,12 @@ fn pipeline_rejects_requests_for_another_backend() {
 struct FailingCaptureMetal(FakeMetal);
 
 impl CommandHost for FailingCaptureMetal {
-    fn run(&self, invocation: &Invocation<'_>) -> Result<String> {
-        self.0.run(invocation)
+    fn run_captured(
+        &self,
+        invocation: &Invocation<'_>,
+        limits: OutputLimits,
+    ) -> Result<ProcessOutput> {
+        self.0.run_captured(invocation, limits)
     }
 }
 
@@ -493,8 +497,12 @@ const NO_WIRE_CHIP: ChipDescriptor = ChipDescriptor::new(
 struct NoWireMetal(FakeMetal);
 
 impl CommandHost for NoWireMetal {
-    fn run(&self, invocation: &Invocation<'_>) -> Result<String> {
-        self.0.run(invocation)
+    fn run_captured(
+        &self,
+        invocation: &Invocation<'_>,
+        limits: OutputLimits,
+    ) -> Result<ProcessOutput> {
+        self.0.run_captured(invocation, limits)
     }
 }
 

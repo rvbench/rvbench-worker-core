@@ -11,9 +11,7 @@
 use std::path::Path;
 
 use rvbench_worker_cli::anyhow::{self, Context, Result};
-use rvbench_worker_cli::contract::{
-    JobRequest, KernelImplementation, PhaseResult, RuntimeDeclDtypesItem, SourceKind,
-};
+use rvbench_worker_cli::contract::{JobRequest, PhaseResult, RuntimeDeclDtypesItem, SourceKind};
 use rvbench_worker_cli::metal::{CommandHost, Deadline};
 use rvbench_worker_cli::runtime::{Bench, Prepared, Probe, RuntimeProvider, phase};
 use rvbench_worker_cli::serde_json::json;

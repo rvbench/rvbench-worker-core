@@ -1,19 +1,20 @@
 //! 通用 `Metal` 实现：跑命令 + 空采集。**板级差异不在这里**，只在 `chips/` 的 profile。
 //!
 //! 真实厂家通常从本文件开始改两处：
-//! 1. `run()`：绑核 / 环境 / cgroup 等执行细节（参考 vendors/spacemit/src/metal.rs 的
-//!    `Affinity` 策略）；
+//! 1. `run_captured()`：绑核 / 环境 / cgroup 等执行细节（参考 vendors/spacemit/src/metal.rs
+//!    的 `Affinity` 策略）；
 //! 2. `capture()`：用 `budget` 跑 perf 或读加速器计数器（参考 vendors/spacemit/）。
 //!
-//! 进程超时与进程组隔离由 metal-interface 的 `process::run` 统一负责（红线 11 唯一
-//! 允许 unsafe 的地方），厂家不要自己写 setsid / kill。
+//! 进程超时、进程组隔离与**有界输出读取**由 metal-interface 的 `process::run_bounded`
+//! 统一负责（红线 11 唯一允许 unsafe 的地方），厂家不要自己写 setsid / kill / 读管道。
 
 use std::process::Command;
 
-use rvbench_worker_cli::anyhow::{self, Context, Result};
+use rvbench_worker_cli::anyhow::Result;
 use rvbench_worker_cli::metal::process;
 use rvbench_worker_cli::metal::{
-    BoardProfile, Capture, CaptureBudget, ChipDescriptor, CommandHost, HostFacts, Invocation, Metal,
+    BoardProfile, Capture, CaptureBudget, ChipDescriptor, CommandHost, HostFacts, Invocation,
+    Metal, OutputLimits, ProcessOutput,
 };
 
 /// 一个最小 Metal：descriptor + profile 是数据，命令执行复用共享机制。
@@ -32,30 +33,19 @@ impl ExampleMetal {
 }
 
 impl CommandHost for ExampleMetal {
-    fn run(&self, invocation: &Invocation<'_>) -> Result<String> {
+    /// 跑命令并返回有界捕获的 [`ProcessOutput`]：超时/非零退出都在数据里，
+    /// 由调用方按 FINAL §7.2 分类；兼容门面 `run()` 由 trait 提供。
+    fn run_captured(
+        &self,
+        invocation: &Invocation<'_>,
+        limits: OutputLimits,
+    ) -> Result<ProcessOutput> {
         let mut command = Command::new(invocation.program);
         command.args(invocation.args).current_dir(invocation.dir);
         for (key, value) in invocation.env {
             command.env(key, value);
         }
-        let output = process::run(&mut command, invocation.timeout)
-            .with_context(|| format!("run {}", invocation.program))?;
-        if output.timed_out {
-            anyhow::bail!(
-                "{} timed out after {:?}",
-                invocation.program,
-                invocation.timeout
-            );
-        }
-        if output.code != 0 {
-            anyhow::bail!(
-                "{} exited with {}: {}",
-                invocation.program,
-                output.code,
-                output.stderr.trim()
-            );
-        }
-        Ok(output.stdout)
+        process::run_bounded(&mut command, invocation.timeout, limits)
     }
 }
 

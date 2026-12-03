@@ -11,6 +11,12 @@
 #   - 板端产物与日志全在 /tmp/dsh-e2e-* 下，结束即清理（保留 OUTDIR 里的摘要）。
 #
 # 退出码：0 全绿；1 有步骤失败；2 用法/环境不满足。
+#
+# R02 起 worker-core 不再携带具体 runtime 实现（FINAL §1.1/§1.6）：local/board 冒烟
+# 依赖的 llvm provider 已迁移到 runtime-spine-runtime 的 runtime-host。**新链路见
+# runtime-spine-runtime 的 L2 验证与 worker-spacemit R09（K3 板端）**；本脚本在
+# worker-core 里对 local/board 模式直接 SKIP（退出 0），不留下会误报的 CI 路径。
+# run-on-board 子命令结构保留给 fork（R05/R09）复用。
 set -eu
 
 MODE=${1:-local}
@@ -149,6 +155,16 @@ PY
 
 case "$MODE" in
 local)
+    say "SKIP: worker-core 不携带 llvm provider（FINAL §1.1/§1.6）。"
+    say "新链路：runtime-spine-runtime L2（host 构建/执行）；K3 板端见 worker-spacemit R09。"
+    exit 0
+    ;;
+board)
+    say "SKIP: worker-core 不携带 llvm provider（FINAL §1.1/§1.6）。"
+    say "新链路：runtime-spine-runtime L2（host 构建/执行）；K3 板端见 worker-spacemit R09。"
+    exit 0
+    ;;
+legacy-local)
     need cargo; need curl; need python3
     step "构建（host 原生）"
     cargo build -p rvbench-worker-spacemit
@@ -160,7 +176,7 @@ local)
     say ""
     say "PASS: local e2e（产物在 $OUT）"
     ;;
-board)
+legacy-board)
     need ssh; need tar; need split
     # 本环境（Tailscale）上 ssh 单次 stdin 超过 ~400KB 会卡死，所以：
     #   1) 源码先打成本地 tar.gz，只排除 target/.git（--exclude 必须写 'target'，写 './target' 匹配不到）；

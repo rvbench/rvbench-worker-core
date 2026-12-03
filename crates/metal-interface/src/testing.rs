@@ -9,13 +9,14 @@
 //! 这是"engine 不依赖厂家"的唯一硬证据。
 
 use anyhow::Result;
-use std::sync::Mutex;
+use std::{process::Command, sync::Mutex};
 
 use crate::capture::{
     Capture, CaptureBudget, CaptureScope, ClusterCapture, CounterValue, DerivedValue,
 };
 use crate::chip::{ChipDescriptor, ChipStatus};
 use crate::machine::{CommandHost, HostFacts, Invocation, Metal};
+use crate::process::{self, OutputLimits, ProcessOutput};
 use crate::profile::{
     AffinityDecl, BoardProfile, Cluster, ClusterKind, ContextDecl, CounterDecl, CpuFacts,
     DerivedDecl, ExecutionSet, MeasurementSet, ToolchainSet, TopologySet,
@@ -112,7 +113,16 @@ impl FakeMetal {
 }
 
 impl CommandHost for FakeMetal {
-    fn run(&self, invocation: &Invocation<'_>) -> Result<String> {
+    /// 记录命令行后**真实执行**它（宿主上跑普通进程；不绑核、不采集）。
+    ///
+    /// 真实执行让 engine 的集成测试可以用一段 shell "候选程序"跑完
+    /// argv -> 输出 -> worker 校验的整条链路，而不是让 fake 返回一句固定文本。
+    /// 有界读取/超时/进程组隔离都复用 [`process::run_bounded`]。
+    fn run_captured(
+        &self,
+        invocation: &Invocation<'_>,
+        limits: OutputLimits,
+    ) -> Result<ProcessOutput> {
         if let Ok(mut runs) = self.runs.lock() {
             runs.push(format!(
                 "{} {}",
@@ -120,7 +130,12 @@ impl CommandHost for FakeMetal {
                 invocation.args.join(" ")
             ));
         }
-        Ok("fake-stdout".to_string())
+        let mut command = Command::new(invocation.program);
+        command.args(invocation.args).current_dir(invocation.dir);
+        for (key, value) in invocation.env {
+            command.env(key, value);
+        }
+        process::run_bounded(&mut command, invocation.timeout, limits)
     }
 }
 
@@ -214,8 +229,27 @@ mod tests {
             env: &[],
         };
         let out = metal.run(&invocation).unwrap();
-        assert_eq!(out, "fake-stdout");
+        assert_eq!(out, "hi\n");
         assert_eq!(metal.runs(), vec!["echo hi".to_string()]);
+
+        // run_captured 保留 code / stderr / timeout 事实，交给 engine 分类（FINAL §7.2）。
+        let mut failed = Invocation {
+            program: "sh",
+            args: &["-c", "echo boom >&2; exit 7"],
+            dir: std::path::Path::new("."),
+            timeout: std::time::Duration::from_secs(1),
+            env: &[],
+        };
+        let output = metal
+            .run_captured(&failed, OutputLimits::default())
+            .unwrap();
+        assert_eq!(output.code, 7);
+        assert!(output.stderr.contains("boom"));
+        assert!(!output.timed_out);
+        // 兼容门面把非零退出变成错误。
+        assert!(metal.run(&failed).is_err());
+        failed.args = &["-c", "true"];
+        assert_eq!(metal.run(&failed).unwrap(), "");
     }
 
     #[test]

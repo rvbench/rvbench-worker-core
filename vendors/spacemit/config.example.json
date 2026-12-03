@@ -26,10 +26,5 @@
     "chip": "spacemit-k3",
     "environment": {},
     "ai_thread": true
-  },
-  "llvm": {
-    "cc": "gcc"
-  },
-  "triton": null,
-  "ruyi": null
+  }
 }

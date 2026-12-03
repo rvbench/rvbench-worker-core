@@ -1,3 +1,7 @@
+> **R02 起已失效（协议 rev4，2026-12-03）**：worker-core 不再携带 llvm provider
+> （FINAL §1.1/§1.6）。本文记录的是 R02 之前的旧链路；新链路见 runtime-spine-runtime 的
+> L2 验证与 worker-spacemit R09（K3 板端）。`tools/e2e-smoke.sh local|board` 现在 SKIP。
+
 # E2E smoke：新 worker 在 K3 板端跑通（W95）
 
 PLAN v3 §18.3 的 Phase 3 收工门：**K3 板内原生构建 → 18802 起临时实例 → /healthz + /capabilities

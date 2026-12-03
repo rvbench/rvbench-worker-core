@@ -11,6 +11,7 @@ use std::{
 };
 
 use crate::chip::ChipDescriptor;
+use crate::process::{OutputLimits, ProcessOutput};
 use crate::profile::{BoardProfile, Cluster};
 
 /// One child-process invocation.
@@ -29,12 +30,50 @@ pub struct Invocation<'a> {
     pub env: &'a [(String, String)],
 }
 
-/// 机器能回答的唯一一件"执行"事实：跑一条命令，按预算超时，带回 stdout。
+/// 机器能回答的唯一一件"执行"事实：跑一条命令，按预算超时，带回**有界**捕获的输出。
 ///
-/// 返回 stdout；非零退出、超时、spawn 失败都是带 stderr 的错误——runtime 不能把失败的
-/// 一次执行当成测量值。
+/// R02（INTERFACES §4.1）：
+/// - [`CommandHost::run_captured`] 是唯一必需方法：返回 `ProcessOutput`，非零退出/超时
+///   都不算错误——调用方必须看到 `code`/`timed_out` 才能按协议分类失败（FINAL §7.2
+///   禁止用错误字符串猜类型）；
+/// - 输出上限由调用方传入 [`OutputLimits`]（作业路径 = program.json.limits）；
+/// - [`CommandHost::run`] 是兼容门面（provided method）：非零退出/超时/signal 都转
+///   anyhow 错误，返回 stdout。旧 provider 的 "run 成功即视为执行成功" 语义不变。
 pub trait CommandHost: Send + Sync {
-    fn run(&self, invocation: &Invocation<'_>) -> Result<String>;
+    fn run_captured(
+        &self,
+        invocation: &Invocation<'_>,
+        limits: OutputLimits,
+    ) -> Result<ProcessOutput>;
+
+    /// 兼容门面：把 `ProcessOutput` 收敛成 "成功 => stdout / 失败 => Err"。
+    ///
+    /// 新代码（engine 的作业执行路径）必须用 [`CommandHost::run_captured`]，因为只有它
+    /// 能区分 timeout / exit code / signal；本方法只服务尚未迁移的旧 provider。
+    fn run(&self, invocation: &Invocation<'_>) -> Result<String> {
+        let output = self.run_captured(invocation, OutputLimits::default())?;
+        checked_stdout(invocation, output)
+    }
+}
+
+/// [`CommandHost::run`] 的失败判定：超时 / 非零退出都是错误，错误里带 stderr 尾部证据。
+pub(crate) fn checked_stdout(invocation: &Invocation<'_>, output: ProcessOutput) -> Result<String> {
+    if output.timed_out {
+        anyhow::bail!(
+            "{} timed out after {:?}",
+            invocation.program,
+            invocation.timeout
+        );
+    }
+    if output.code != 0 {
+        anyhow::bail!(
+            "{} exited with {}: {}",
+            invocation.program,
+            output.code,
+            output.stderr.trim()
+        );
+    }
+    Ok(output.stdout)
 }
 
 /// 机器事实全集。``extra`` **不进** `environment` 摘要，仅供展示与排障（PLAN §5.5）。
@@ -60,9 +99,13 @@ pub struct Deadline {
 
 impl Deadline {
     pub fn after(seconds: u64) -> Self {
-        Self {
-            at: Instant::now() + Duration::from_secs(seconds),
-        }
+        Self::new(Instant::now() + Duration::from_secs(seconds))
+    }
+
+    /// 显式时间点。R02 起 worker 侧把 `job.timeout` 折算成一个 `Deadline` 传给
+    /// provider；runtime 只读 `remaining()`，不能自己再减一次（旧 worker 的教训）。
+    pub fn new(at: Instant) -> Self {
+        Self { at }
     }
 
     /// 永不低于 1 秒：0 预算会让子进程还没来得及报"为什么起不来"就被判超时，
@@ -71,6 +114,13 @@ impl Deadline {
         self.at
             .saturating_duration_since(Instant::now())
             .max(Duration::from_secs(1))
+    }
+
+    /// 预算是否真的用完（`remaining()` 有 1 秒下限，不能拿它判断超时）。
+    ///
+    /// engine 用它在 build 失败后区分 `build-timeout` 与 `build-failed`（FINAL §6.5）。
+    pub fn expired(&self) -> bool {
+        Instant::now() >= self.at
     }
 }
 
@@ -163,9 +213,13 @@ pub trait Metal: CommandHost {
 }
 impl<M: CommandHost + ?Sized> WithAffinity<M> {
     /// 把板级环境合并进 runtime 自己的 env：板级在前，runtime 覆盖同名键。
-    pub fn merged_run(&self, invocation: &Invocation<'_>) -> Result<String> {
+    pub fn merged_run_captured(
+        &self,
+        invocation: &Invocation<'_>,
+        limits: OutputLimits,
+    ) -> Result<ProcessOutput> {
         if self.environment.is_empty() {
-            return self.inner.run(invocation);
+            return self.inner.run_captured(invocation, limits);
         }
         let mut env: Vec<(String, String)> = self
             .environment
@@ -180,12 +234,132 @@ impl<M: CommandHost + ?Sized> WithAffinity<M> {
             timeout: invocation.timeout,
             env: &env,
         };
-        self.inner.run(&merged)
+        self.inner.run_captured(&merged, limits)
+    }
+
+    /// 合并板级环境后的兼容门面（[`CommandHost::run`] 语义）。
+    pub fn merged_run(&self, invocation: &Invocation<'_>) -> Result<String> {
+        let output = self.merged_run_captured(invocation, OutputLimits::default())?;
+        checked_stdout(invocation, output)
     }
 }
 
 impl<M: CommandHost + ?Sized> CommandHost for WithAffinity<M> {
-    fn run(&self, invocation: &Invocation<'_>) -> Result<String> {
-        self.merged_run(invocation)
+    fn run_captured(
+        &self,
+        invocation: &Invocation<'_>,
+        limits: OutputLimits,
+    ) -> Result<ProcessOutput> {
+        self.merged_run_captured(invocation, limits)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::process::OutputLimits;
+    use std::sync::Mutex;
+
+    struct EchoHost {
+        envs: Mutex<Vec<Vec<(String, String)>>>,
+        output: ProcessOutput,
+    }
+
+    impl EchoHost {
+        fn new(code: i32, timed_out: bool) -> Self {
+            Self {
+                envs: Mutex::new(Vec::new()),
+                output: ProcessOutput {
+                    stdout: "captured".into(),
+                    stderr: "boom".into(),
+                    code,
+                    timed_out,
+                },
+            }
+        }
+    }
+
+    impl CommandHost for EchoHost {
+        fn run_captured(
+            &self,
+            invocation: &Invocation<'_>,
+            _limits: OutputLimits,
+        ) -> Result<ProcessOutput> {
+            self.envs
+                .lock()
+                .expect("env log")
+                .push(invocation.env.to_vec());
+            Ok(self.output.clone())
+        }
+    }
+
+    struct FixedAffinity;
+
+    impl Affinity for FixedAffinity {
+        fn plan(&self, _request: &AffinityRequest<'_>) -> AffinityPlan {
+            AffinityPlan::default()
+        }
+        fn apply(&self, _command: &mut Command, _plan: &AffinityPlan) {}
+    }
+
+    fn invocation<'a>(program: &'a str, env: &'a [(String, String)]) -> Invocation<'a> {
+        Invocation {
+            program,
+            args: &[],
+            dir: std::path::Path::new("."),
+            timeout: Duration::from_secs(1),
+            env,
+        }
+    }
+
+    #[test]
+    fn deadline_reports_remaining_and_expiry_with_a_one_second_floor() {
+        let future = Deadline::after(60);
+        assert!(!future.expired());
+        assert!(future.remaining() >= Duration::from_secs(59));
+
+        let past = Deadline::new(Instant::now() - Duration::from_secs(5));
+        assert!(past.expired());
+        // remaining() 的 1 秒下限是给子进程留错误信息的机会，不能用来判超时。
+        assert_eq!(past.remaining(), Duration::from_secs(1));
+    }
+
+    #[test]
+    fn with_affinity_merges_board_env_and_delegates_run_captured() {
+        let host = EchoHost::new(0, false);
+        let board: BTreeMap<String, String> = [("BOARD".to_string(), "1".to_string())]
+            .into_iter()
+            .collect();
+        let composed =
+            WithAffinity::new(Box::new(host), Box::new(FixedAffinity)).with_environment(board);
+        let runtime = [("RUNTIME".to_string(), "2".to_string())];
+        let output = composed
+            .run(&invocation("tool", &runtime))
+            .expect("exit 0 => stdout");
+        assert_eq!(output, "captured");
+        let envs = composed.inner().envs.lock().expect("env log").clone();
+        assert_eq!(
+            envs,
+            vec![vec![
+                ("BOARD".to_string(), "1".to_string()),
+                ("RUNTIME".to_string(), "2".to_string()),
+            ]],
+            "board env first, runtime env can override the same key"
+        );
+    }
+
+    #[test]
+    fn the_run_facade_turns_exit_codes_and_timeouts_into_errors() {
+        let failed = WithAffinity::new(Box::new(EchoHost::new(3, false)), Box::new(FixedAffinity));
+        let error = failed.run(&invocation("tool", &[])).expect_err("exit 3");
+        assert!(format!("{error:#}").contains("exited with 3"), "{error:#}");
+        assert!(format!("{error:#}").contains("boom"));
+
+        let timed_out =
+            WithAffinity::new(Box::new(EchoHost::new(0, true)), Box::new(FixedAffinity));
+        let error = timed_out
+            .run(&invocation("tool", &[]))
+            .expect_err("timeout is an error");
+        assert!(format!("{error:#}").contains("timed out"), "{error:#}");
     }
 }

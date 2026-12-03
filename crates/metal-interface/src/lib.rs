@@ -11,7 +11,7 @@
 //! - [`profile`]：五个 profile set + 派生视图 + P1–P6 校验；
 //! - [`machine`]：`CommandHost` / `Invocation` / `Deadline` / `Metal` / `Affinity` / `HostFacts`；
 //! - [`capture`]：`CaptureBudget` / `Capture`（wire-free 的采集结果）；
-//! - [`process`]：进程组隔离与超时（唯一允许出现 unsafe 的模块，红线 11）；
+//! - [`process`]：进程组隔离、超时与有界输出读取（唯一允许出现 unsafe 的模块，红线 11）；
 //! - [`testing`]：`FakeMetal`（engine 的防污染阀，§5.7）。
 
 pub mod capture;
@@ -27,6 +27,7 @@ pub use machine::{
     Affinity, AffinityPlan, AffinityRequest, CommandHost, Deadline, HostFacts, Invocation, Metal,
     MetalExt, WithAffinity,
 };
+pub use process::{OutputLimits, ProcessOutput};
 pub use profile::{
     BoardProfile, BoardProperties, Cluster, ClusterKind, ContextDecl, CounterDecl, CpuFacts,
     DerivedDecl, ExecutionSet, IdentitySet, MeasurementSet, PmuFacts, ProfileError, Requirement,

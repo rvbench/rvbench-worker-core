@@ -35,7 +35,7 @@
 | --- | --- |
 | `src/lib.rs` | 模块声明 + 对外 re-export（`CHIPS` / `open` / `providers` / `XxxVendor`） |
 | `src/config.rs` | `XxxConfig` = `#[serde(flatten)] EngineConfig` + `board` 段（+ 自己的 provider 块） |
-| `src/metal.rs` | 通用 `Metal` / `CommandHost` 实现：跑命令（`metal::process::run`）+ 采集 |
+| `src/metal.rs` | 通用 `Metal` / `CommandHost` 实现：跑命令（`metal::process::run_bounded`，有界输出）+ 采集 |
 | `src/providers/mod.rs` | 一个最小 `RuntimeProvider`（probe / prepare / evaluate） |
 | `src/chips/mod.rs` | 芯片模块声明 |
 | `config.example.json` | 新格式最小配置（`board.chip`；`manager: null` = 独立运行） |
