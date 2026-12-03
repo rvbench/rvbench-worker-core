@@ -4,72 +4,102 @@
 
 # rvbench-worker-core
 
-rvbench worker 的**单上游仓库**：一个 virtual workspace，同时承载
+The **single upstream repository** for the rvbench worker: one virtual workspace that carries the
+shared wire contract and store, the vendor-neutral worker engine, the two interface crates, the CLI
+and static console, and the vendor shells that forks extend.
 
-- 跨服务共享的 wire 合同与存储（`crates/worker-contract`）；
-- 厂家无关的 worker 引擎（`crates/worker-engine`）；
-- 两个接口 crate（`crates/metal-interface`、`crates/runtime-interface`）；
-- CLI 与静态控制台（`crates/worker-cli`、`crates/worker-webui`）；
-- 各厂家的板级实现（`vendors/<vendor>/`）。
+## Alpha runtime architecture (protocol rev4, 2026-12-03)
 
-厂家通过 fork 本仓得到 `rvbench-worker-<vendor>`，只在 `vendors/<vendor>/` 内改动，
-以上游 PR 回流、定期 merge 上游 tag（类 Linux 的双向 merge）。完整设计见
-[`PLAN-2026-11-30-worker组件拆分与跨厂家metal-v3.md`](../../PLAN-2026-11-30-worker组件拆分与跨厂家metal-v3.md)。
+The runtime side is split out of the worker: this repository is the **general RISC-V worker**
+kernel and does **not** ship any concrete runtime implementation (no llvm/triton/spine drivers).
+Runtime implementations live in rvbench-runtime-spine-runtime and are injected through the
+RuntimeProvider contract by a vendor fork (e.g. rvbench-worker-spacemit).
 
-## 目录
+Worker-side responsibilities after the split:
 
-```
-crates/
-  worker-contract/     wire / openapi / validate / Store / json / console 投影
-  worker-cli/          唯一 CLI 入口（唯一依赖 clap 的 crate）
-  worker-webui/        console.html / logo / /ui 路由（只有 axum）
-  metal-interface/     机器事实：Metal / BoardProfile / ChipDescriptor（wire-free）
-  runtime-interface/   RuntimeProvider / Probe / Bench / Registry
-  worker-engine/       配置 / 流水线 / 执行器 / 控制面 / HTTP / flags
-vendors/
-  _template/           新增厂家的骨架（不在 workspace 内）
-  spacemit/            进迭 K1 / K3 / K5
-tools/
-  check-boundaries.sh      依赖方向与源码边界（红线 3/4/5/12/15/16/17）
-  check-vendor-scope.sh    fork 改动白名单（红线 21）
-  xtask/                   vendor.toml ↔ Cargo.toml ↔ CHIPS 一致性（红线 20）
-```
+- **metal-interface**: CommandHost::run_captured with bounded output reads (1 GiB must not OOM;
+  truncation notice only on stderr), plus the provided run() compatibility facade.
+- **runtime-interface**: RuntimeProvider contract with accepts / probe / build only (Prepared,
+  Bench and evaluate were removed); RuntimeFailure{kind, details} for build-phase failures.
+  Worker-side mirrors of program.json / result / env.json / compile-manifest validators live here
+  and are kept byte-aligned with runtime-core conformance fixtures without depending on
+  runtime-core.
+- **worker-engine**: the Runner owns execution semantics: build -> validate -> smoke (kind=func,
+  25% of remaining budget) -> measure (job kind) -> perf (independent capture budget, same argv as
+  measure). The worker writes request.json, evaluation.json, smoke.json and replay.sh; times the
+  candidate (the runtime never does); injects RVBENCH_THREADS / RVBENCH_BACKEND; discovers installs
+  from envs_root (missing env = not-ready, never a crash); maps failures to the protocol failure
+  kinds (no string matching).
+- **vendors/<vendor>/**: board facts only (chip descriptors, board profiles, metal, perf capture).
+  Concrete runtime implementations are gone from upstream; forks add dependency wiring and inject
+  RuntimeProvider implementations from runtime repositories.
 
-依赖方向是单向的：
+## Layout
 
-```
-vendors/<v> → worker-cli → worker-engine → worker-contract
-                                  ├──────→ metal-interface
-                                  ├──────→ runtime-interface
-                                  └──────→ worker-webui
-```
+    crates/
+      worker-contract/     wire types / OpenAPI / validate / Store / canonical JSON / console projection
+      worker-cli/          the only CLI entry (and the only crate depending on clap)
+      worker-webui/        console.html / logo / /ui route (axum only)
+      metal-interface/     machine facts: Metal / BoardProfile / ChipDescriptor / CommandHost (wire-free)
+      runtime-interface/   RuntimeProvider / Probe / Build / RuntimeFailure + worker-side validators
+      worker-engine/       config / pipeline / executor / control plane / HTTP / flags
+    vendors/
+      _template/           skeleton for a new vendor (not in the workspace)
+      spacemit/            SpacemiT K1 / K3 / K5 board facts (chips + metal; no runtime impl)
+      zhihe/ sophgo/       planned vendor shells (descriptors only)
+    tools/
+      check-boundaries.sh       dependency direction and source boundaries
+      check-vendor-scope.sh     fork change whitelist
+      xtask/                    vendor.toml <-> Cargo.toml <-> CHIPS consistency
+      e2e-smoke.sh              legacy smoke (SKIP after R02; new chain is runtime-spine L2 / spacemit L3)
 
-`worker-engine` 不依赖任何厂家 crate；`metal-interface` 不依赖 wire。
+Dependency direction is one-way:
 
-## 常用命令
+    vendors/<v> -> worker-cli -> worker-engine -> worker-contract
+                                      |-> metal-interface
+                                      |-> runtime-interface
+                                      |-> worker-webui
 
-```sh
-cargo check --workspace --all-targets
-cargo test --workspace
-cargo clippy --workspace --all-targets -- -D warnings
+worker-engine depends on no vendor crate; metal-interface does not depend on the wire.
 
-cargo run -p xtask -- check        # 命名一致性
-sh tools/check-boundaries.sh all   # 依赖与源码边界
-cargo check --manifest-path vendors/_template/Cargo.toml
+## Common commands
 
-# 厂家发布（Phase 3 起）
-cargo zigbuild -p rvbench-worker-spacemit --release \
-  --target riscv64gc-unknown-linux-gnu.2.38
-```
+    cargo check --workspace --all-targets
+    cargo test --workspace                  # 264 tests (alpha)
+    cargo clippy --workspace --all-targets -- -D warnings
 
-## 仓库级文档
+    cargo run -p xtask -- check             # naming consistency
+    sh tools/check-boundaries.sh all        # dependency and source boundaries
+    sh tools/check-vendor-scope.sh          # fork change whitelist (upstream CI skips)
+    cargo check --manifest-path vendors/_template/Cargo.toml
 
-- `invariants.md` —— 一致性与不变量（跨仓共享）。
-- `observability.md` / `metrics.json` —— 观测合同。
-- `crates/worker-contract/` —— wire 合同、生成类型、正反例与生成配置。
+Note: the template check may rewrite vendors/_template/Cargo.lock; restore it if you keep a clean
+tree (git checkout -- vendors/_template/Cargo.lock).
 
-## 当前状态
+## Fork model
 
-Phase 0 已落地：workspace 三拆、六个 crate 骨架、`vendors/spacemit` 与 `vendors/_template`、
-边界脚本与 CI。`metal-interface` / `runtime-interface` / `worker-engine` 仍是空壳，
-`vendors/spacemit` 的二进制运行即退出 2。Phase 1–6 见计划 §10。
+A vendor forks this repository as rvbench-worker-<vendor> and only changes:
+
+- vendors/<vendor>/: board facts, config, RuntimeProvider construction/injection, docs;
+- dependency wiring files: root Cargo.toml / Cargo.lock (for linking runtime implementations),
+  check-vendor-scope.sh self-bootstrap exception, and top-level README files.
+
+Everything else (wire semantics, engine, interfaces, tools) must go upstream through a PR and be
+merged down. A fork may depend on runtime implementation crates (e.g. rvbench-runtime-host from
+rvbench-runtime-spine-runtime) so vendors only depend on the CLI plus runtime implementations;
+see FINAL-2026-12-03 section 1.2 and tools/check-boundaries.sh.
+
+## Documentation and status
+
+- invariants.md - cross-repo consistency and invariants.
+- observability.md / metrics.json - observability contract.
+- crates/worker-contract/ - wire contract, generated types, positive/negative cases.
+- docs/CHANGELOG-alpha.md - alpha changes and deletions (protocol rev4).
+- docs/acceptance/red-lines.md - red-line matrix + section 7 (alpha re-verification).
+- docs/adr/0002..0004 - metal run_captured, runtime-interface rev4, engine Runner decisions.
+- docs/e2e-smoke.md - legacy smoke (now SKIP; new chain: runtime-spine L2, worker-spacemit L3).
+
+Alpha status (2026-12-03): 264 tests green, fmt/clippy clean, check-boundaries all PASS, xtask
+check ok. The K3 end-to-end chain (build -> smoke -> measure -> perf, 11/12 counters) is delivered
+by rvbench-worker-spacemit with rvbench-runtime-spine-runtime; evidence lives in the delivery
+workspace, not in this repository.
