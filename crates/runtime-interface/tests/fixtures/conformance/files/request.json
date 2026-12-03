@@ -1,0 +1,13 @@
+{
+  "op": "add",
+  "kind": "performance",
+  "dtype": "float32",
+  "shape": [64, 64],
+  "warmup": 2,
+  "repetitions": 3,
+  "seed": 20261017,
+  "source": "extern \"C\" float candidate(const float* a, const float* b, float* out, long n) {\n  for (long i = 0; i < n; ++i) out[i] = a[i] + b[i];\n  return out[0];\n}\n",
+  "entry": "candidate",
+  "timeout_secs": 300,
+  "backend": "spacemit-k3"
+}

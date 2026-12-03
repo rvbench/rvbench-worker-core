@@ -1,0 +1,38 @@
+{
+  "protocol": "rvbench-runtime/0.1.0-alpha",
+  "runtime": {"id": "llvm", "version": "0.2.0"},
+  "install": {
+    "id": "gcc-15.2.0-bianbu#7df7e9f1",
+    "kind": "toolchain",
+    "root": "/usr",
+    "program_path": "bin/gcc",
+    "digest": "sha256:7df7e9f1c85d5d75577092cfa9ca4eb68023c4ee0eb674b117d5d2b3330ff7f6",
+    "env_json_sha256": "2f61b16664789c88e474c9c77d52dc7213405ce8fe8b015c35d5901b7fcbfd29",
+    "sdk_abi": null
+  },
+  "request_sha256": "91e2091919c522727b33561052533941632b5e228770444f4cf8286ffc645e08",
+  "sources": [
+    {"path": "candidate.c", "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+    {"path": "harness.c", "sha256": "f2e9eb0c7c18d1c14e6fa6d150dc5ce50db723d3d5140f36bd8210bcb2c45f27"}
+  ],
+  "harness": {"name": "native.c", "version": "1", "sha256": "f2e9eb0c7c18d1c14e6fa6d150dc5ce50db723d3d5140f36bd8210bcb2c45f27"},
+  "toolchain": {"program": "gcc", "version": "15.2.0", "flags": ["-O3", "-fno-fast-math"]},
+  "program_json_sha256": "a205edd4de1a4db8923360ea9927d6cd80fa3db2e48ce6c06c175c59fb75614d",
+  "artifacts": [
+    {"path": "request.json", "sha256": "91e2091919c522727b33561052533941632b5e228770444f4cf8286ffc645e08", "size_bytes": 391},
+    {"path": "candidate", "sha256": "0ea5fbd4da28358c9896f2e9e3cadb793f4f91d432e5b0c79f80a78e9942fe57", "size_bytes": 47},
+    {"path": "build.log", "sha256": "973136421917f2d6a56029638fb51f2936fd17f3cbc76d1df41ed38b1e4ab9bf", "size_bytes": 30}
+  ],
+  "backend": "spacemit-k3",
+  "sdk_abi": null,
+  "deferred_compilation": false,
+  "profile": {
+    "clock": "CLOCK_MONOTONIC",
+    "total_ms": 1284.5,
+    "phases": [
+      {"name": "resolve-env", "ms": 3.1},
+      {"name": "compile", "ms": 1260.2},
+      {"name": "static-check", "ms": 20.6}
+    ]
+  }
+}

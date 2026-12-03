@@ -1490,6 +1490,7 @@ dependencies = [
  "anyhow",
  "rvbench-metal-interface",
  "rvbench-worker-contract",
+ "serde",
  "serde_json",
  "sha2",
 ]

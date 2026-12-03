@@ -1,0 +1,3 @@
+#!/bin/sh
+# conformance env fixture: python placeholder
+exit 1

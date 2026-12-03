@@ -40,13 +40,14 @@ impl Registry {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::provider::Prepared;
     use anyhow::Result;
     use rvbench_metal_interface::{CommandHost, Deadline, Requirement};
     use rvbench_worker_contract::{
-        EXAMPLE_JOB, JobRequest, PhaseResult, RUNTIME_LLVM, RUNTIME_TRITON, SourceKind,
+        EXAMPLE_JOB, JobRequest, RUNTIME_LLVM, RUNTIME_TRITON, SourceKind,
     };
     use std::path::Path;
+
+    use crate::provider::{Build, Install, Probe, RuntimeFailure, RuntimeProvider};
 
     /// A provider whose identity is configurable and whose phase methods are not
     /// exercised: the registry only routes by id, so the bodies never run here.
@@ -86,28 +87,25 @@ mod tests {
         fn entry_abi(&self) -> &'static str {
             self.entry_abi
         }
-        fn accepts(&self, _request: &JobRequest) -> Result<()> {
+        fn accepts(&self, _request: &JobRequest) -> Result<(), RuntimeFailure> {
             Ok(())
         }
-        fn probe(&self, _host: &dyn CommandHost, _dir: &Path) -> Result<crate::provider::Probe> {
+        fn probe(
+            &self,
+            _host: &dyn CommandHost,
+            _dir: &Path,
+            _deadline: Deadline,
+        ) -> Result<Probe, RuntimeFailure> {
             unreachable!("the registry never probes")
         }
-        fn prepare(
+        fn build(
             &self,
             _request: &JobRequest,
             _host: &dyn CommandHost,
             _dir: &Path,
-            _deadline: Deadline,
-        ) -> Result<Prepared> {
-            unreachable!("the registry never prepares")
-        }
-        fn evaluate(
-            &self,
-            _request: &JobRequest,
-            _host: &dyn CommandHost,
-            _prepared: &Prepared,
-        ) -> Result<PhaseResult> {
-            unreachable!("the registry never evaluates")
+            _install: &Install,
+        ) -> Result<Build, RuntimeFailure> {
+            unreachable!("the registry never builds")
         }
     }
 
@@ -176,27 +174,24 @@ mod tests {
     }
 
     /// The trait must stay implementable from outside this crate: nothing in the
-    /// three phase signatures may name a worker type. A crate that has to import
-    /// the engine cannot be built on its own, which is what blocks splitting a
-    /// stack out.
+    /// probe/build signatures may name a worker / engine / board type.
     #[test]
     fn the_trait_signatures_only_mention_portable_types() {
-        use crate::provider::{Prepared, Probe};
+        use crate::provider::{Build, Install, Probe};
 
         fn _assert_signature<P: RuntimeProvider>(
             provider: &P,
             host: &dyn CommandHost,
             dir: &Path,
-            prepared: &Prepared,
+            install: &Install,
             deadline: Deadline,
             request: &JobRequest,
         ) {
             let _: &str = provider.id();
             let _: &str = provider.version();
             let _: &[Requirement] = provider.requirements();
-            let _: Result<Probe, _> = provider.probe(host, dir);
-            let _: Result<Prepared, _> = provider.prepare(request, host, dir, deadline);
-            let _: Result<PhaseResult, _> = provider.evaluate(request, host, prepared);
+            let _: Result<Probe, RuntimeFailure> = provider.probe(host, dir, deadline);
+            let _: Result<Build, RuntimeFailure> = provider.build(request, host, dir, install);
         }
     }
 }

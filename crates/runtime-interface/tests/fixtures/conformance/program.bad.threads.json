@@ -1,0 +1,27 @@
+{
+  "protocol": "rvbench-runtime/0.1.0-alpha",
+  "runtime": {"id": "llvm", "version": "0.2.0"},
+  "install": {
+    "id": "gcc-15.2.0-bianbu#7df7e9f1",
+    "kind": "toolchain",
+    "root": "/usr",
+    "program_path": "bin/gcc",
+    "digest": "sha256:7df7e9f1c85d5d75577092cfa9ca4eb68023c4ee0eb674b117d5d2b3330ff7f6",
+    "env_json_sha256": "2f61b16664789c88e474c9c77d52dc7213405ce8fe8b015c35d5901b7fcbfd29",
+    "sdk_abi": null
+  },
+  "workspace": "/tmp/rvbench-jobs/job-add-0001",
+  "program": "/tmp/rvbench-jobs/job-add-0001/candidate",
+  "argv_prefix": [],
+  "cwd": "/tmp/rvbench-jobs/job-add-0001",
+  "env": {},
+  "entry": "candidate",
+  "backend": "spacemit-k3",
+  "threads": 1,
+  "requested_threads": 9,
+  "deferred_compilation": false,
+  "kinds": ["func", "correctness", "performance"],
+  "result": {"last_line_json": true, "schema": "rvbench-run-result/0.1.0-alpha"},
+  "exit": {"success": 0},
+  "limits": {"stdout_bytes": 262144, "stderr_bytes": 262144}
+}

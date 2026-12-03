@@ -1,18 +1,33 @@
-//! Evidence helpers: artifact digests, phase results, evaluation JSON.
+//! Evidence helpers: artifact digests, phase results, failure phases.
 //!
-//! A provider writes files under `Prepared.dir` and reports them as
-//! [`Artifact`]s; the digest here is the only place that turns a file into an
+//! A provider writes files under the build workspace and reports them as
+//! [@@Artifact@@]s; the digest here is the only place that turns a file into an
 //! auditable claim, so every runtime gets the same format.
 //!
-//! `validate_shape` is the rank contract from the op schema. It moved into
-//! `worker-contract::validate_request` (rank checks are shared by every stack);
-//! it stays here while the last provider-side call sites are migrated.
+//! R03：`evaluation()` 删除（写 evaluation.json 归 engine，INTERFACES §4.2）；
+//! `validate_shape` 保留（旧 provider 的 rank 约束；wire 的 `validate_request`
+//! 仍是唯一准入来源）。
 
 use anyhow::Result;
 use rvbench_worker_contract::{Artifact, JobRequest, PhaseResult, PhaseStatus};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::path::Path;
+
+/// 任意字节的 sha256（64 位小写 hex，不带 `sha256:` 前缀）。
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    let mut hex = String::with_capacity(64);
+    for byte in digest {
+        hex.push_str(&format!("{byte:02x}"));
+    }
+    hex
+}
+
+/// 任意字节的 sha256（带 `sha256:` 前缀；env.json / install.digest 用）。
+pub fn sha256_prefixed(bytes: &[u8]) -> String {
+    format!("sha256:{}", sha256_hex(bytes))
+}
 
 /// Rank constraints from the op contract, kept for providers still migrating to
 /// `worker-contract::validate_request` (which now enforces the same rules).
@@ -30,7 +45,7 @@ pub fn artifact(dir: &Path, name: &str) -> Result<Artifact> {
     let data = std::fs::read(dir.join(name))?;
     Ok(Artifact {
         path: name.into(),
-        sha256: format!("{:x}", Sha256::digest(&data)),
+        sha256: sha256_hex(&data),
         size_bytes: data.len() as i64,
     })
 }
@@ -45,18 +60,18 @@ pub fn phase(details: Value, artifacts: Vec<Artifact>) -> Result<PhaseResult> {
     })
 }
 
-/// Every runtime prints one JSON object on its last stdout line.
-pub fn evaluation(dir: &Path, out: &str) -> Result<PhaseResult> {
-    let details: Value = serde_json::from_str(out.lines().last().unwrap_or(""))?;
-    std::fs::write(
-        dir.join("evaluation.json"),
-        serde_json::to_vec_pretty(&details)?,
-    )?;
-    let mut result = phase(details.clone(), vec![artifact(dir, "evaluation.json")?])?;
-    if details["correct"].as_bool() == Some(false) {
-        result.status = PhaseStatus::Failed;
-    }
-    Ok(result)
+/// A failed phase: `details.failure` 是必填证据（FINAL §7.2 / §6.5）。
+///
+/// `failure` 直接是 runtime 的 `RuntimeFailure.failure_json()` 或 worker 的
+/// `RunFailure` 形状；本函数只做"放进去"，不重新分类。
+pub fn failure_phase(failure: Value, artifacts: Vec<Artifact>) -> Result<PhaseResult> {
+    let details = serde_json::json!({"failure": failure});
+    Ok(PhaseResult {
+        status: PhaseStatus::Failed,
+        details: serde_json::from_value(details)?,
+        artifacts,
+        hardware: None,
+    })
 }
 
 #[cfg(test)]
@@ -103,6 +118,8 @@ mod tests {
             file.sha256,
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
+        assert_eq!(sha256_hex(b"abc"), file.sha256);
+        assert_eq!(sha256_prefixed(b"abc"), format!("sha256:{}", file.sha256));
         assert!(artifact(scratch.path(), "missing.c").is_err());
     }
 
@@ -119,19 +136,16 @@ mod tests {
     }
 
     #[test]
-    fn evaluation_reads_the_last_stdout_line_and_writes_evidence() {
-        let scratch = Scratch::new("evaluation");
-        let out = "chatter on stderr is not parsed\n{\"correct\":true,\"samples_ms\":[1.0,2.0]}\n";
-        let result = evaluation(scratch.path(), out).unwrap();
-        assert_eq!(result.status, PhaseStatus::Passed);
-        assert_eq!(result.details.additional_properties["correct"], true);
-        assert_eq!(result.artifacts.len(), 1);
-        assert_eq!(result.artifacts[0].path, "evaluation.json");
-        assert!(scratch.path().join("evaluation.json").is_file());
-
-        let failed = evaluation(scratch.path(), "{\"correct\":false}").unwrap();
-        assert_eq!(failed.status, PhaseStatus::Failed);
-        assert!(evaluation(scratch.path(), "not json").is_err());
+    fn failure_phase_carries_details_failure_and_fails() {
+        let failure = serde_json::json!({
+            "kind": "build-failed",
+            "check": "compile",
+            "argv": ["gcc"],
+        });
+        let phase = failure_phase(failure.clone(), Vec::new()).unwrap();
+        assert_eq!(phase.status, PhaseStatus::Failed);
+        assert_eq!(phase.details.additional_properties["failure"], failure);
+        assert!(phase.hardware.is_none());
     }
 
     #[test]

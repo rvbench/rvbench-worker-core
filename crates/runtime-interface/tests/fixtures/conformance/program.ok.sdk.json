@@ -1,0 +1,27 @@
+{
+  "protocol": "rvbench-runtime/0.1.0-alpha",
+  "runtime": {"id": "spine", "version": "0.1.0"},
+  "install": {
+    "id": "spacemit-spine-sdk-1#1a65de7e",
+    "kind": "sdk",
+    "root": "/opt/spacemit-runtime",
+    "program_path": "bin/rvbench-spine-launch",
+    "digest": "sha256:1a65de7e8aaa574dda6d868cf824d9f54fe3e90c319db1f5c82faa4e8d566217",
+    "env_json_sha256": "960482152a278c20aee20d08a23aa3064e2f3d428fc23c590536817d43738a25",
+    "sdk_abi": 1
+  },
+  "workspace": "/tmp/rvbench-jobs/job-add-0003",
+  "program": "/opt/spacemit-runtime/bin/rvbench-spine-launch",
+  "argv_prefix": ["--entry", "candidate"],
+  "cwd": "/tmp/rvbench-jobs/job-add-0003",
+  "env": {"SPERT_BACKEND": "spacemit-k3"},
+  "entry": "candidate",
+  "backend": "spacemit-k3",
+  "threads": 4,
+  "requested_threads": 4,
+  "deferred_compilation": false,
+  "kinds": ["func", "correctness", "performance"],
+  "result": {"last_line_json": true, "schema": "rvbench-run-result/0.1.0-alpha"},
+  "exit": {"success": 0},
+  "limits": {"stdout_bytes": 262144, "stderr_bytes": 262144}
+}

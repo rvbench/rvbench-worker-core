@@ -1,0 +1,3 @@
+#!/bin/sh
+# conformance env fixture: spine launcher
+exit 1

@@ -1,0 +1,3 @@
+#!/bin/sh
+# conformance env fixture: gcc placeholder
+exit 1

@@ -1,0 +1,28 @@
+{
+  "schema": "rvbench-runtime/0.1.0-alpha",
+  "name": "spine",
+  "version": "0.1.0",
+  "status": "stable",
+  "description": "SpacemiT spine SDK runtime (skeleton, no real libspert)",
+  "protocol": "rvbench-runtime/0.1.0-alpha",
+  "requires": {
+    "runtime_core": ">=0.1.0-alpha <0.2.0",
+    "targets": ["spacemit-k3"],
+    "sdk_abi": 2
+  },
+  "contributes": {
+    "source_kinds": ["cpp"],
+    "entry_abi": "cxx",
+    "kinds": ["func", "correctness", "performance"],
+    "ops": ["add", "mm"],
+    "dtypes": ["float32", "float16"],
+    "max_threads": 8,
+    "deferred_compilation": false
+  },
+  "harness": {"path": "harness.cpp", "version": "1", "sha256": "5a8f5104c0318087b9110cfb009e4065e4d265bc2a2214ab58bc28013c5bcd44"},
+  "env": {
+    "kind": "sdk",
+    "program_path": "bin/rvbench-spine-launch",
+    "digest_files": ["lib/libspert.so", "include/rvbench_runtime.h", "bin/rvbench-spine-launch"]
+  }
+}

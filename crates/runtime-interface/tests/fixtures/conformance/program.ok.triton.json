@@ -1,0 +1,27 @@
+{
+  "protocol": "rvbench-runtime/0.1.0-alpha",
+  "runtime": {"id": "triton", "version": "0.3.1"},
+  "install": {
+    "id": "pyenv-triton-3.11#74679657",
+    "kind": "python",
+    "root": "/home/rvbench/.pyenvs/rvbench",
+    "program_path": "bin/python",
+    "digest": "sha256:7467965710d1fe772ce970f2fa19419dac69ef5eb8314d9d64b575d61a24aa24",
+    "env_json_sha256": "ea8e5c14e59157e6a81b10ea668c296ad043026f78c44954bee47ff600d434b0",
+    "sdk_abi": null
+  },
+  "workspace": "/tmp/rvbench-jobs/job-add-0002",
+  "program": "/home/rvbench/.pyenvs/rvbench/bin/python",
+  "argv_prefix": ["launcher.py"],
+  "cwd": "/tmp/rvbench-jobs/job-add-0002",
+  "env": {"TRITON_CACHE_DIR": "/tmp/rvbench-jobs/job-add-0002/.triton"},
+  "entry": "candidate",
+  "backend": "spacemit-k3",
+  "threads": 8,
+  "requested_threads": 8,
+  "deferred_compilation": true,
+  "kinds": ["func", "correctness", "performance"],
+  "result": {"last_line_json": true, "schema": "rvbench-run-result/0.1.0-alpha"},
+  "exit": {"success": 0},
+  "limits": {"stdout_bytes": 262144, "stderr_bytes": 262144}
+}

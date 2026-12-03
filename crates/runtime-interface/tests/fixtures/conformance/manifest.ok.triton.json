@@ -1,0 +1,38 @@
+{
+  "protocol": "rvbench-runtime/0.1.0-alpha",
+  "runtime": {"id": "triton", "version": "0.3.1"},
+  "install": {
+    "id": "pyenv-triton-3.11#74679657",
+    "kind": "python",
+    "root": "/home/rvbench/.pyenvs/rvbench",
+    "program_path": "bin/python",
+    "digest": "sha256:7467965710d1fe772ce970f2fa19419dac69ef5eb8314d9d64b575d61a24aa24",
+    "env_json_sha256": "ea8e5c14e59157e6a81b10ea668c296ad043026f78c44954bee47ff600d434b0",
+    "sdk_abi": null
+  },
+  "request_sha256": "91e2091919c522727b33561052533941632b5e228770444f4cf8286ffc645e08",
+  "sources": [
+    {"path": "candidate.py", "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},
+    {"path": "harness.py", "sha256": "97df486e5c3322d3999581c29fdce95a67782ae978b32ed18f4bd33d08dc0d5f"}
+  ],
+  "harness": {"name": "harness.py", "version": "1", "sha256": "97df486e5c3322d3999581c29fdce95a67782ae978b32ed18f4bd33d08dc0d5f"},
+  "toolchain": {"program": "python3", "version": "3.11.9", "flags": ["-B"]},
+  "program_json_sha256": "7ef98aa445311e2bccaa3b8ef15af961e1ac5de4b225e5f3c88cdc5e3e8bfbf0",
+  "artifacts": [
+    {"path": "request.json", "sha256": "91e2091919c522727b33561052533941632b5e228770444f4cf8286ffc645e08", "size_bytes": 391},
+    {"path": "launcher.py", "sha256": "1d62e6d187ba0137e173cdef9133e3325171ade361099be070e40897c0e07af7", "size_bytes": 61},
+    {"path": "build.log", "sha256": "973136421917f2d6a56029638fb51f2936fd17f3cbc76d1df41ed38b1e4ab9bf", "size_bytes": 30}
+  ],
+  "backend": "spacemit-k3",
+  "sdk_abi": null,
+  "deferred_compilation": true,
+  "profile": {
+    "clock": "CLOCK_MONOTONIC",
+    "total_ms": 12.5,
+    "phases": [
+      {"name": "write-sources", "ms": 1.0},
+      {"name": "launcher-gen", "ms": 10.0},
+      {"name": "static-check", "ms": 1.5}
+    ]
+  }
+}

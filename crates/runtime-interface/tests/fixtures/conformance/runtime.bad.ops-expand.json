@@ -1,0 +1,28 @@
+{
+  "schema": "rvbench-runtime/0.1.0-alpha",
+  "name": "triton",
+  "version": "0.3.1",
+  "status": "stable",
+  "description": "SpacemiT K3 triton runtime: python launcher + JIT",
+  "protocol": "rvbench-runtime/0.1.0-alpha",
+  "requires": {
+    "runtime_core": ">=0.1.0-alpha <0.2.0",
+    "targets": ["spacemit-k3"],
+    "sdk_abi": null
+  },
+  "contributes": {
+    "source_kinds": ["triton", "python"],
+    "entry_abi": "python",
+    "kinds": ["func", "correctness", "performance"],
+    "ops": ["add"],
+    "dtypes": ["float32", "float16"],
+    "max_threads": 8,
+    "deferred_compilation": true
+  },
+  "harness": {"path": "harness.py", "version": "1", "sha256": "97df486e5c3322d3999581c29fdce95a67782ae978b32ed18f4bd33d08dc0d5f"},
+  "env": {
+    "kind": "python",
+    "program_path": "bin/python",
+    "digest_files": ["bin/python", "lib/python3.11/site-packages/triton/_C/libtriton.so"]
+  }
+}

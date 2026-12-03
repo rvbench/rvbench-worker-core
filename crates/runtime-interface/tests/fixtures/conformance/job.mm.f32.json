@@ -1,0 +1,13 @@
+{
+  "op": "mm",
+  "kind": "performance",
+  "dtype": "float32",
+  "shape": [128, 128],
+  "warmup": 1,
+  "repetitions": 3,
+  "seed": 20261017,
+  "source": "extern \"C\" float candidate(const float* a, const float* b, float* out, long n) {\n  /* mm: rank-2 [M,K] case matrix（F-2：wire 强制 mm/mv rank 2；参考实现由 runtime harness 提供） */\n  const long m = 128;\n  const long k = 128;\n  for (long i = 0; i < m; ++i) {\n    float acc = 0.0f;\n    for (long j = 0; j < k; ++j) acc += a[i * k + j] * b[j];\n    out[i] = acc;\n  }\n  return out[0];\n}\n",
+  "entry": "candidate",
+  "timeout_secs": 600,
+  "backend": "spacemit-k3"
+}
