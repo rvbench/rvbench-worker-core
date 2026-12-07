@@ -35,13 +35,17 @@ pub struct Console {
 }
 /// 结果上的 runtime 归属（`RuntimeStamp`）。
 ///
-/// C4 删除 `implementation` 轴后，这是唯一的 runtime 归属来源：id 取自请求
-/// （省缺时用 backend 的默认 runtime id），version 只在请求显式钉版本时给出
-/// （`null` 表示该值由请求推导、未经观测确认，与 wire 的 RuntimeStamp 语义一致）。
-fn runtime_stamp(request: &JobRequest) -> Value {
-    let reference = runtime_ref(request);
-    let (id, version) = split_runtime_ref(&reference);
-    json!({"id": id, "version": version})
+/// C4 删除 `implementation` 轴后，这是唯一的 runtime 归属来源：id 取自请求，
+/// version 只在请求显式钉版本时给出（`null` 表示该值由请求推导、未经观测确认，
+/// 与 wire 的 RuntimeStamp 语义一致）。
+///
+/// 契约 1.5.0：请求必须声明 runtime，所以正常路径恒为 `Some`；`None` 只出现在
+/// Store 里 1.4.0 时期落盘的旧记录上——那种记录不写 `runtime` 键（wire 上该键可选），
+/// 不再伪造一个"默认 runtime"戳。
+fn runtime_stamp(request: &JobRequest) -> Option<Value> {
+    let reference = runtime_ref(request)?;
+    let (id, version) = split_runtime_ref(reference);
+    Some(json!({"id": id, "version": version}))
 }
 
 pub fn escape(v: &str) -> String {
@@ -188,7 +192,9 @@ impl Console {
                 })
                 .map(|a| a.sha256.clone());
             let mut row = json!({"job_id":r.job_id,"submitted_at":r.submitted_at,"backend":r.request.backend,"kind":r.request.kind,"state":r.state,"op":r.request.op,"shape":r.request.shape,"dtype":r.request.dtype,"worker_id":r.worker_id,"board_id":r.board_id,"source_sha256":implementation.clone().unwrap_or_else(||digest(&r.request.source)),"compilation_status":r.compilation.as_ref().map(|p|p.status.as_str()).unwrap_or("unknown"),"evaluation_status":r.evaluation.as_ref().map(|p|p.status.as_str()).unwrap_or("unknown")});
-            row["runtime"] = runtime_stamp(&r.request);
+            if let Some(stamp) = runtime_stamp(&r.request) {
+                row["runtime"] = stamp;
+            }
             if let Some(x) = ms {
                 row["median_ms"] = json!(x);
             }
@@ -234,7 +240,10 @@ impl Console {
                 continue;
             }
             let env_hash = digest(&env);
-            let context = json!({"board_id":r.board_id,"backend":r.request.backend,"runtime":runtime_stamp(&r.request),"op":r.request.op,"shape":r.request.shape,"dtype":r.request.dtype,"seed":r.request.seed,"warmup":r.request.warmup,"repetitions":r.request.repetitions,"environment_sha256":env_hash,"clock":eval["clock"],"harness_sha256":harness.unwrap().sha256});
+            let mut context = json!({"board_id":r.board_id,"backend":r.request.backend,"op":r.request.op,"shape":r.request.shape,"dtype":r.request.dtype,"seed":r.request.seed,"warmup":r.request.warmup,"repetitions":r.request.repetitions,"environment_sha256":env_hash,"clock":eval["clock"],"harness_sha256":harness.unwrap().sha256});
+            if let Some(stamp) = runtime_stamp(&r.request) {
+                context["runtime"] = stamp;
+            }
             let group_id = digest(&context);
             let (mut group, latest) = groups
                 .remove(&group_id)

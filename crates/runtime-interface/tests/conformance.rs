@@ -634,7 +634,6 @@ fn provider_failure_json_matches_the_worker_details_shape() {
     assert!(!FailureKind::BuildFailed.retryable());
     let _: &[SourceKind] = &[SourceKind::C];
     let _ = RuntimeDecl {
-        default: None,
         dtypes: Vec::new(),
         entry: rvbench_worker_contract::RuntimeDeclEntry {
             abi: "c".into(),

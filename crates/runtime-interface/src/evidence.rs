@@ -33,7 +33,12 @@ pub fn sha256_prefixed(bytes: &[u8]) -> String {
 /// `worker-contract::validate_request` (which now enforces the same rules).
 pub fn validate_shape(request: &JobRequest) -> Result<()> {
     match request.op.as_str() {
-        "mm" | "mv" => anyhow::ensure!(request.shape.len() == 2, "mm/mv require rank 2"),
+        // T12 / D-T20（契约 1.5.0）：mm 允许 rank 2 [M,K] 与 rank 3 [M,K,N]；mv 仍 rank 2。
+        "mm" => anyhow::ensure!(
+            matches!(request.shape.len(), 2 | 3),
+            "mm requires rank 2 [M,K] or rank 3 [M,K,N]"
+        ),
+        "mv" => anyhow::ensure!(request.shape.len() == 2, "mv requires rank 2"),
         "conv2d" => anyhow::ensure!(request.shape.len() == 4, "conv2d requires NCHW"),
         _ => {}
     }
@@ -160,8 +165,12 @@ mod tests {
         };
         assert!(validate_shape(&request("add", vec![2, 17])).is_ok());
         assert!(validate_shape(&request("mm", vec![2, 17])).is_ok());
+        // T12 / D-T20：mm rank 3 [M,K,N] 现在合法。
+        assert!(validate_shape(&request("mm", vec![15, 160, 1024])).is_ok());
         assert!(validate_shape(&request("mm", vec![17])).is_err());
+        assert!(validate_shape(&request("mm", vec![2, 3, 4, 5])).is_err());
         assert!(validate_shape(&request("mv", vec![17])).is_err());
+        assert!(validate_shape(&request("mv", vec![2, 3, 4])).is_err());
         assert!(validate_shape(&request("conv2d", vec![1, 2, 4, 4])).is_ok());
         assert!(validate_shape(&request("conv2d", vec![1, 2, 4])).is_err());
     }

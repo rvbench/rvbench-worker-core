@@ -501,8 +501,6 @@ pub struct SlotDecl {
 ///worker 部署的一个软件栈。能力由 probe 产出，不是自报；ready=false 的声明保留在目录里用于报错。
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct RuntimeDecl {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub default: Option<bool>,
     ///Constraint: uniqueItems=true
     pub dtypes: Vec<RuntimeDeclDtypesItem>,
     pub entry: RuntimeDeclEntry,

@@ -352,9 +352,10 @@ pub trait RuntimeProvider: Send + Sync {
     ) -> Result<Build, RuntimeFailure>;
 
     /// probe 失败时仍然声明的身份：有 id / version / source_kinds，ready=false。
+    ///
+    /// 契约 1.5.0：`RuntimeDecl.default` 字段已删除（没有默认 runtime）。
     fn unavailable(&self) -> RuntimeDecl {
         RuntimeDecl {
-            default: None,
             dtypes: Vec::new(),
             entry: RuntimeDeclEntry {
                 abi: self.entry_abi().into(),

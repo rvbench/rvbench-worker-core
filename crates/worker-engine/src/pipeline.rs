@@ -35,7 +35,7 @@ use rvbench_runtime_interface::{
 use rvbench_worker_contract::{
     Artifact, BackendId, ExecutionContext, HardwareMetrics, HwClusterMetrics, HwCounter, HwDerived,
     HwScope, HwScopeMode, HwTopology, HwTopologyClustersItem, HwTopologyClustersItemKind, JobKind,
-    JobRequest, PhaseResult, PhaseStatus, RuntimeDecl, default_runtime, id, runtime_ref,
+    JobRequest, PhaseResult, PhaseStatus, RuntimeDecl, id, runtime_ref,
     split_runtime_ref, validate_request,
 };
 use serde_json::{Value, json};
@@ -401,7 +401,7 @@ impl Pipeline {
         provider
             .accepts(request)
             .map_err(|failure| anyhow!("runtime rejected: {failure}"))?;
-        let runtime = self.runtime_id(request);
+        let runtime = self.runtime_id(request)?;
         let installed = self.installed();
         let Some(runtime) = installed.get(&runtime) else {
             return Err(anyhow!(
@@ -555,29 +555,23 @@ impl Pipeline {
             runtimes.push(runtime);
         }
 
-        // default 标记：先按 backend 的默认 runtime id，再退化为第一个注入的 provider
-        // （只影响 default 标记，不改变能力或准入）。
-        let default = default_runtime(&self.backend);
-        let default_id = self
-            .registry
-            .all()
-            .find(|provider| provider.id() == default)
-            .map(|provider| provider.id().to_string())
-            .or_else(|| {
-                self.registry
-                    .all()
-                    .next()
-                    .map(|provider| provider.id().to_string())
-            });
+        // 契约 1.5.0（D-T15）：没有默认 runtime，RuntimeDecl.default 字段已从 wire 删除，
+        // engine 也不再重算它。准入只看请求显式声明的 runtime + runtimes[] 声明。
         for runtime in &mut runtimes {
-            runtime.default = Some(default_id.as_deref() == Some(runtime.id.as_str()));
             runtime.ready = installed_map
                 .get(&runtime.id)
                 .map(|installed| installed.ready)
                 .unwrap_or(false);
         }
-        // 旧 manager 只读"默认 runtime 的那一份" details；没有就退化成空能力。
-        let mut environment = default_id
+        // 旧 manager 只读 environment 顶层的"那一份" details。1.5.0 起它不再代表任何
+        // 默认 runtime：取注入顺序里的第一个 provider（确定性），权威轴是 runtimes[] /
+        // environment.runtimes[]；一个 runtime 都没有就退化成空能力。
+        let mirror_id = self
+            .registry
+            .all()
+            .next()
+            .map(|provider| provider.id().to_string());
+        let mut environment = mirror_id
             .as_deref()
             .and_then(|runtime| details_by_runtime.get(runtime))
             .cloned()
@@ -658,7 +652,9 @@ impl Pipeline {
         provider
             .accepts(request)
             .map_err(|failure| JobFailure::build(failure.failure_json()))?;
-        let runtime_id = self.runtime_id(request);
+        let runtime_id = self
+            .runtime_id(request)
+            .map_err(|error| internal_build_failure(error.to_string()))?;
         let installed = self
             .installed
             .read()
@@ -1036,10 +1032,15 @@ impl Pipeline {
             .map_err(|reason| anyhow!("runtime rejected: {reason}"))
     }
 
-    fn runtime_id(&self, request: &JobRequest) -> String {
-        let reference = runtime_ref(request);
-        let (runtime, _) = split_runtime_ref(&reference);
-        runtime.to_string()
+    /// 请求显式声明的 runtime id（去掉版本钉）。
+    ///
+    /// 契约 1.5.0：没有 backend 默认 runtime 兜底；缺 runtime 的请求在
+    /// \`validate_request\`（schema）处就已被拒绝，这里返回 Err 只是防御。
+    fn runtime_id(&self, request: &JobRequest) -> Result<String> {
+        let reference = runtime_ref(request)
+            .ok_or_else(|| anyhow!("request declares no runtime (contract 1.5.0)"))?;
+        let (runtime, _) = split_runtime_ref(reference);
+        Ok(runtime.to_string())
     }
 
     /// `HwConfig`（含 per-runtime 覆盖）→ metal 的采集预算。

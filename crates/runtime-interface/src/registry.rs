@@ -28,9 +28,12 @@ impl Registry {
 
     /// A version pin in the ref never changes which provider runs it; only the
     /// id selects. Unknown ids are the manager's signal that this stack is absent.
+    ///
+    /// 契约 1.5.0：请求必须显式声明 runtime；`None` 不再回落到任何默认 runtime，
+    /// 直接按"本部署没有可放置的 runtime"拒绝。
     pub fn select(&self, request: &JobRequest) -> Result<&dyn RuntimeProvider, RejectReason> {
-        let reference = runtime_ref(request);
-        let (id, _) = split_runtime_ref(&reference);
+        let reference = runtime_ref(request).ok_or(RejectReason::RuntimeNotInstalled)?;
+        let (id, _) = split_runtime_ref(reference);
         self.all()
             .find(|provider| provider.id() == id)
             .ok_or(RejectReason::RuntimeNotInstalled)
@@ -153,10 +156,10 @@ mod tests {
             registry.select(&request(Some(&pinned))).unwrap().id(),
             RUNTIME_TRITON
         );
-        // Legacy requests keep their implicit runtime.
+        // 契约 1.5.0：没有声明 runtime 的请求不再有隐式默认，直接拒绝。
         assert_eq!(
-            registry.select(&request(None)).unwrap().id(),
-            RUNTIME_TRITON
+            registry.select(&request(None)).err(),
+            Some(RejectReason::RuntimeNotInstalled)
         );
     }
 

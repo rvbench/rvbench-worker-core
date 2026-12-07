@@ -52,7 +52,11 @@ fn builder_accepts_non_vendor_metal_and_builds_catalogue() {
     let runtime = &worker.catalogue.runtimes[0];
     assert_eq!(runtime.id, RUNTIME_ID);
     assert!(runtime.ready);
-    assert_eq!(runtime.default, Some(true));
+    // 契约 1.5.0：RuntimeDecl.default 已从 wire 删除，catalogue 不再标默认 runtime。
+    assert!(
+        serde_json::to_value(runtime).unwrap().get("default").is_none(),
+        "RuntimeDecl must not carry a default flag after 1.5.0"
+    );
     // RuntimeDecl.toolchain 的部署字段：engine 只读+校验。
     let toolchain = runtime.toolchain.as_ref().expect("toolchain");
     assert_eq!(toolchain.additional_properties["backend"], FAKE_BACKEND);
@@ -407,8 +411,9 @@ fn pipeline_rejects_requests_for_another_backend() {
 }
 
 #[test]
-fn mm_shape_validation_matches_the_wire_rank2_contract() {
-    // F-2 裁决：wire worker-contract 强制 mm/mv rank2；engine 的 shape 校验必须与 wire 一致。
+fn mm_shape_validation_matches_the_wire_rank2_and_rank3_contract() {
+    // T12 / D-T20（契约 1.5.0）：wire 允许 mm rank2 [M,K] 与 rank3 [M,K,N]；engine 的 shape
+    // 校验必须与 wire 一致（validate_request 是唯一入口）。
     let data = Scratch::new("mm-shape");
     let worker = build_headless(&data);
     let mut request = sample_request(JobKind::Correctness);
@@ -426,14 +431,31 @@ fn mm_shape_validation_matches_the_wire_rank2_contract() {
         "rank2 must pass the wire check: {message}"
     );
 
-    // rank3 必须在 wire 校验处被拒绝（mm/mv require rank 2）。
-    request.shape = vec![128, 128, 128];
+    // rank3 现在同样通过 wire 校验（mm 允许 [M,K,N]），仍然止于 provider.accepts。
+    request.shape = vec![15, 160, 1024];
     let error = worker
         .pipeline
         .supported(&request)
-        .expect_err("mm rank3 must be rejected");
+        .expect_err("fake provider only accepts add");
     let message = format!("{error:#}");
-    assert!(message.contains("mm/mv require rank 2"), "{message}");
+    assert!(
+        message.contains("runtime rejected"),
+        "rank3 must pass the wire check: {message}"
+    );
+
+    // rank1 / rank4 必须在 wire 校验处被拒绝。
+    for shape in [vec![128], vec![2, 3, 4, 5]] {
+        request.shape = shape.clone();
+        let error = worker
+            .pipeline
+            .supported(&request)
+            .expect_err("mm rank must be 2 or 3");
+        let message = format!("{error:#}");
+        assert!(
+            message.contains("mm requires rank 2 [M,K] or rank 3 [M,K,N]"),
+            "{shape:?}: {message}"
+        );
+    }
 }
 
 /// A metal whose capture always fails (a board without perf is the common case).

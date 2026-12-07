@@ -5,10 +5,7 @@
 //! - 新芯片值（`zhihe-a210` / `sophgo-sg2044` / `spacemit-k5`）直接通过新 schema，加芯片零 wire 改动；
 //! - 非法值（空串 / 大写 / 空格 / 前导连字符 / 超长）由 schema `pattern` 拒绝。
 
-use rvbench_worker_contract::{
-    BackendId, HISTORICAL_K1, HISTORICAL_K3, JobRequest, RUNTIME_LLVM, RUNTIME_TRITON,
-    default_runtime, validate,
-};
+use rvbench_worker_contract::{BackendId, HISTORICAL_K1, HISTORICAL_K3, JobRequest, validate};
 use serde_json::{Value, json};
 
 fn request_with_backend(backend: &str) -> Value {
@@ -35,21 +32,20 @@ fn historical_backends_keep_their_byte_identity() {
 }
 
 #[test]
-fn historical_backend_default_runtime_mapping_is_unchanged() {
-    // C4 删除 implementation 轴后，k1/k3 的默认 runtime 落点保持原语义：
-    // k1 的 native-c -> llvm；k3 的 triton -> triton；新芯片默认 llvm。
-    assert_eq!(
-        default_runtime(&BackendId::from(HISTORICAL_K1)),
-        RUNTIME_LLVM
-    );
-    assert_eq!(
-        default_runtime(&BackendId::from(HISTORICAL_K3)),
-        RUNTIME_TRITON
-    );
-    assert_eq!(
-        default_runtime(&BackendId::from("zhihe-a210")),
-        RUNTIME_LLVM
-    );
+fn requests_must_name_their_runtime_on_every_backend() {
+    // 契约 1.5.0（D-T15）：backend 不再决定默认 runtime——历史值 k1/k3 与新芯片一样，
+    // 省缺 runtime 的请求一律被 schema 拒绝；显式声明后照常通过。
+    for backend in [HISTORICAL_K1, HISTORICAL_K3, "zhihe-a210", "sophgo-sg2044"] {
+        let mut value = request_with_backend(backend);
+        value.as_object_mut().unwrap().remove("runtime");
+        assert!(
+            validate("JobRequest", &value).is_err(),
+            "{backend} must require an explicit runtime"
+        );
+        value["runtime"] = json!("llvm");
+        validate("JobRequest", &value)
+            .unwrap_or_else(|error| panic!("{backend} with runtime must pass: {error}"));
+    }
 }
 
 #[test]
