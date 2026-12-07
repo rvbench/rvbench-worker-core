@@ -88,6 +88,11 @@ check_deps() {
     # 厂家通过注入 Box<dyn RuntimeProvider> 使用 runtime 实现，因此允许依赖
     # rvbench-runtime-host（以及未来的 rvbench-runtime-<id> 打包 crate）。
     # 核心语义改动仍必须上游 PR（红线 21）。
+    #
+    # 1.5.0 / T05：白名单从固定三项（host|core|interface）放宽到整个
+    # rvbench-runtime-<id> 命名空间（小写字母/数字/连字符，id 非空），这样
+    # rvbench-runtime-triton-host 之类的 runtime 实现 crate 可以直接被 vendor 依赖，
+    # 不必再为每个新 runtime 改一次本脚本。命名空间外（rvbench-worker-* 等）不变。
     for manifest in vendors/*/Cargo.toml; do
         [ -f "$manifest" ] || continue
         vendor=$(basename "$(dirname "$manifest")")
@@ -96,7 +101,7 @@ check_deps() {
             | grep -E '^[a-zA-Z0-9_-]+ *=' \
             | sed -E 's/ *=.*$//' \
             | grep -vE '^rvbench-worker-cli$' \
-            | grep -vE '^rvbench-runtime-(host|core|interface)$' || true)
+            | grep -vE '^rvbench-runtime-(host|core|interface|[a-z0-9][a-z0-9-]*)$' || true)
         # 厂家自己的 provider crate 允许；当前命名约定是 rvbench-<vendor>-runtime
         extra=$(printf '%s\n' "$extra" | grep -vE "^rvbench-${vendor}-" || true)
         extra=$(printf '%s\n' "$extra" | grep -v '^$' || true)
