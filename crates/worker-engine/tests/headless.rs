@@ -54,7 +54,10 @@ fn builder_accepts_non_vendor_metal_and_builds_catalogue() {
     assert!(runtime.ready);
     // 契约 1.5.0：RuntimeDecl.default 已从 wire 删除，catalogue 不再标默认 runtime。
     assert!(
-        serde_json::to_value(runtime).unwrap().get("default").is_none(),
+        serde_json::to_value(runtime)
+            .unwrap()
+            .get("default")
+            .is_none(),
         "RuntimeDecl must not carry a default flag after 1.5.0"
     );
     // RuntimeDecl.toolchain 的部署字段：engine 只读+校验。

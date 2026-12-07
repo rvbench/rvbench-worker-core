@@ -377,7 +377,10 @@ mod tests {
         request.op = "mm".into();
         request.shape = vec![4];
         let error = validate_request(&request).unwrap_err().to_string();
-        assert!(error.contains("rank 2") && error.contains("rank 3"), "{error}");
+        assert!(
+            error.contains("rank 2") && error.contains("rank 3"),
+            "{error}"
+        );
         request.shape = vec![2, 3];
         validate_request(&request).unwrap();
         request.shape = vec![15, 160, 1024];
@@ -513,10 +516,7 @@ mod tests {
         validate("JobRequest", &value).unwrap();
         // 契约 1.5.0：runtime 必填，省缺直接被 schema 拒绝（不再有 backend 默认 runtime）。
         let mut without_runtime = value.clone();
-        without_runtime
-            .as_object_mut()
-            .unwrap()
-            .remove("runtime");
+        without_runtime.as_object_mut().unwrap().remove("runtime");
         assert!(
             validate("JobRequest", &without_runtime).is_err(),
             "runtime must be required after 1.5.0"
@@ -668,7 +668,10 @@ mod runtime_admission {
     fn runtime_ref_requires_an_explicit_runtime() {
         // 契约 1.5.0（D-T15）删除了 backend 默认 runtime：runtime_ref 只回显请求声明的值，
         // 省缺时返回 None（schema 校验会更早拒绝这种请求）。版本钉仍然只影响版本匹配。
-        assert_eq!(runtime_ref(&request(Some("llvm"), None)), Some(RUNTIME_LLVM));
+        assert_eq!(
+            runtime_ref(&request(Some("llvm"), None)),
+            Some(RUNTIME_LLVM)
+        );
         assert_eq!(
             runtime_ref(&request(Some("triton@0.3"), None)),
             Some("triton@0.3")
@@ -750,7 +753,10 @@ mod runtime_admission {
             &request(Some(RUNTIME_LLVM), None)
         ));
         // 升级为声明 runtimes[] 之后同一个请求立刻可调度。
-        let upgraded = worker(json!([decl(RUNTIME_TRITON, "0.3.1", json!(["c"]))]), json!([]));
+        let upgraded = worker(
+            json!([decl(RUNTIME_TRITON, "0.3.1", json!(["c"]))]),
+            json!([]),
+        );
         assert!(worker_supports_request(
             &upgraded,
             &request(Some(RUNTIME_TRITON), None)

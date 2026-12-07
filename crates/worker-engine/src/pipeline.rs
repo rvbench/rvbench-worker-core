@@ -35,8 +35,8 @@ use rvbench_runtime_interface::{
 use rvbench_worker_contract::{
     Artifact, BackendId, ExecutionContext, HardwareMetrics, HwClusterMetrics, HwCounter, HwDerived,
     HwScope, HwScopeMode, HwTopology, HwTopologyClustersItem, HwTopologyClustersItemKind, JobKind,
-    JobRequest, PhaseResult, PhaseStatus, RuntimeDecl, id, runtime_ref,
-    split_runtime_ref, validate_request,
+    JobRequest, PhaseResult, PhaseStatus, RuntimeDecl, id, runtime_ref, split_runtime_ref,
+    validate_request,
 };
 use serde_json::{Value, json};
 
