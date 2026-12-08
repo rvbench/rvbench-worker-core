@@ -291,7 +291,13 @@ fn fingerprint(record: &JobRecord, runtime_ref: Option<&Value>, environment: &Va
         "hw_privilege": Value::Null,
         "hw_roi_gated": false,
         "execution_backend": Value::Null,
-        "soc": environment.get("targets").cloned().unwrap_or(Value::Null),
+        // environment.targets 是数组（可能多目标）；指纹只留首个 SoC 标识。
+        "soc": environment
+            .get("targets")
+            .and_then(Value::as_array)
+            .and_then(|targets| targets.first())
+            .and_then(Value::as_str)
+            .map(str::to_owned),
         "isa": environment
             .get("architecture")
             .cloned()
