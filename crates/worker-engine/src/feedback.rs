@@ -32,7 +32,6 @@ pub fn build_result(record: &JobRecord, dir: &Path, environment: &Value) -> Valu
     let request_value = serde_json::to_value(request).unwrap_or(Value::Null);
     let source = request.source.clone().unwrap_or_default();
     let details = evaluation_details(record);
-    let compilation_details = compilation_details(record);
 
     let candidate_ms = latency_block(&details, "samples_ms", "median_ms");
     let reference_ms = reference_block(&details);
@@ -106,20 +105,13 @@ pub fn build_result(record: &JobRecord, dir: &Path, environment: &Value) -> Valu
             "reference_ms": reference_ms,
             "speedup": speedup(&details, &reference_ms),
             "phase_timings_s": phase_timings(record, &details),
-            "hw_summary": hw_summary(&hardware, &details),
+            "hw_summary": hw_summary(&hardware),
         },
-        "refs": refs(dir, &hardware, &request.kind),
+        "refs": refs(dir),
         "timestamps": {
             "submitted_at": record.submitted_at,
             "started_at": record.started_at,
             "finished_at": record.finished_at,
-        },
-        // 兼容字段：1.5.0 的扁平统计保留在 L2 侧投影里，这里不放第二份。
-        "_compat": {
-            "worker_id": record.worker_id,
-            "board_id": record.board_id,
-            "compilation_status": record.compilation.as_ref().map(|phase| format!("{:?}", phase.status)),
-            "environment_probe_ms": compilation_details.get("environment").and_then(|env| env.get("probe_ms")),
         },
     })
 }
@@ -128,10 +120,6 @@ pub fn build_result(record: &JobRecord, dir: &Path, environment: &Value) -> Valu
 pub fn build_report(record: &JobRecord, result: &Value, dir: &Path) -> Value {
     let details = evaluation_details(record);
     let compilation = compilation_details(record);
-    let hardware = record
-        .evaluation
-        .as_ref()
-        .and_then(|phase| phase.hardware.clone());
     let summary_metrics = result.get("metrics").cloned().unwrap_or(Value::Null);
     let hw = summary_metrics
         .get("hw_summary")
@@ -151,11 +139,6 @@ pub fn build_report(record: &JobRecord, result: &Value, dir: &Path) -> Value {
         "performance": report_performance(&details, &summary_metrics, &hw),
         "available_logs": available_logs(dir),
         "redacted": false,
-        "trace_included": false,
-        "_compat": {
-            "hardware_captured": hardware.is_some(),
-            "hardware_reason": hardware.as_ref().and_then(|hw| hw.reason.clone()),
-        },
     })
 }
 
@@ -248,7 +231,7 @@ fn ineligible_reasons(record: &JobRecord, details: &BTreeMap<String, Value>) -> 
 
 fn fingerprint(record: &JobRecord, runtime_ref: Option<&Value>, environment: &Value) -> Value {
     let runtime_id = runtime_ref.and_then(Value::as_str).unwrap_or("");
-    let (runtime_id, pinned) = split_runtime_ref(runtime_id);
+    let (runtime_id, _pinned) = split_runtime_ref(runtime_id);
     let runtimes = environment
         .get("runtimes")
         .and_then(Value::as_array)
@@ -315,7 +298,7 @@ fn fingerprint(record: &JobRecord, runtime_ref: Option<&Value>, environment: &Va
             .unwrap_or(Value::Null),
         "vlen_bits": Value::Null,
         "cpufreq_governor": Value::Null,
-        "_runtime_pinned": pinned,
+
     })
 }
 
@@ -440,13 +423,14 @@ fn stats(samples: &[f64]) -> Stats {
 
 fn phase_timings(record: &JobRecord, details: &BTreeMap<String, Value>) -> Value {
     let timings = record.phase_timings_seconds.clone().unwrap_or_default();
-    let bucket = details.get("programs").is_some();
-    let _ = bucket;
     let pass = details.get("pass_timings_s");
     json!({
         "queue_wait": timings.queue_wait.unwrap_or(0.0),
         "build": timings.compiler.unwrap_or(0.0),
-        "smoke": 0.0,
+        "smoke": details
+            .get("smoke_s")
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0),
         "measure_pure": pass
             .and_then(|value| value.get("measure_pure"))
             .and_then(Value::as_f64)
@@ -460,10 +444,7 @@ fn phase_timings(record: &JobRecord, details: &BTreeMap<String, Value>) -> Value
 }
 
 /// 分簇 `hw_summary`：字段级缺席协议 + 三态稳定性。
-fn hw_summary(
-    hardware: &Option<rvbench_worker_contract::HardwareMetrics>,
-    details: &BTreeMap<String, Value>,
-) -> Value {
+fn hw_summary(hardware: &Option<rvbench_worker_contract::HardwareMetrics>) -> Value {
     let Some(hardware) = hardware else {
         return json!({
             "captured": false,
@@ -519,9 +500,7 @@ fn hw_summary(
         "privilege": Value::Null,
         "degradation_reason": hardware.reason.as_ref().map(|_| "collector_note"),
         "by_cluster": by_cluster,
-        "_samples": hardware.scope.samples,
-        "_unstable_flag": hardware.unstable,
-        "_details_present": details.contains_key("hardware"),
+
     })
 }
 
@@ -588,54 +567,51 @@ fn metric(value: Option<f64>, reason: &str, quirk: Value, note: Value) -> Value 
     }
 }
 
-fn refs(dir: &Path, hardware: &Option<rvbench_worker_contract::HardwareMetrics>, kind: &rvbench_worker_contract::JobKind) -> Value {
+fn refs(dir: &Path) -> Value {
     let stages: Vec<&str> = STAGES
         .iter()
         .copied()
-        .filter(|stage| log_files(dir, stage).iter().any(|name| dir.join("logs").join(name).is_file()))
+        .filter(|stage| {
+            let name = if *stage == "build" {
+                "build.log".to_string()
+            } else {
+                format!("{stage}.stdout.log")
+            };
+            dir.join("logs").join(name).is_file()
+        })
         .collect();
-    let _ = kind;
+    // L4 剖析包（trace/）尚未接线：`trace_profile` 如实报 none，不冒充 pmu。
     json!({
         "report_available": true,
         "log_stages": stages,
         "trace_recorded_on_worker": false,
-        "trace_profile": if hardware.is_some() { "pmu" } else { "none" },
+        "trace_profile": "none",
         "compile_manifest_sha256": std::fs::read(dir.join("compile-manifest.json"))
             .ok()
             .map(|bytes| rvbench_runtime_interface::sha256_hex(&bytes)),
     })
 }
 
-fn log_files(dir: &Path, stage: &str) -> Vec<String> {
-    let mut names = Vec::new();
-    for suffix in ["", ".stdout", ".stderr"] {
-        let name = if stage == "build" {
-            "build.log".to_string()
-        } else {
-            format!("{stage}{suffix}.log")
-        };
-        names.push(name);
-    }
-    let _ = dir;
-    names
-}
 
 fn available_logs(dir: &Path) -> Value {
     let mut entries = Vec::new();
-    for stage in STAGES {
-        for stream in ["stdout", "stderr", "combined"] {
-            let name = if stage == "build" {
-                "build.log".to_string()
-            } else if stream == "combined" {
-                continue;
-            } else {
-                format!("{stage}.{stream}.log")
-            };
-            let path = dir.join("logs").join(&name);
+    // build 只有一份合并日志；其余阶段按 stdout/stderr 分开。
+    let build = dir.join("logs").join("build.log");
+    if let Ok(metadata) = std::fs::metadata(&build) {
+        entries.push(json!({
+            "stage": "build",
+            "stream": "combined",
+            "size_bytes": metadata.len(),
+            "truncated": metadata.len() as usize >= 1024 * 1024,
+        }));
+    }
+    for stage in ["smoke", "measure", "observe"] {
+        for stream in ["stdout", "stderr"] {
+            let path = dir.join("logs").join(format!("{stage}.{stream}.log"));
             if let Ok(metadata) = std::fs::metadata(&path) {
                 entries.push(json!({
                     "stage": stage,
-                    "stream": if stage == "build" { "combined" } else { stream },
+                    "stream": stream,
                     "size_bytes": metadata.len(),
                     "truncated": metadata.len() as usize >= 256 * 1024,
                 }));

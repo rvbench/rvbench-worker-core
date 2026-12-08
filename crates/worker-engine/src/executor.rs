@@ -756,6 +756,7 @@ fn execute_one(
     let mut phase_start = Instant::now();
     let mut evaluating = false;
     let mut func_job = false;
+    let mut smoke_seconds = 0.0_f64;
     let outcome: Result<(), JobFailure> = (|| {
         let built = pipeline.build(&record.request, &dir)?;
         timings.compiler = Some(phase_start.elapsed().as_secs_f64());
@@ -770,7 +771,9 @@ fn execute_one(
         evaluating = true;
         phase_start = Instant::now();
         // 冒烟：吸收延迟编译 / 首次调用 / 首次分配（FINAL §7.4）。
+        let smoke_start = Instant::now();
         let smoke = pipeline.smoke(&built)?;
+        smoke_seconds = smoke_start.elapsed().as_secs_f64();
         if built.request.kind == JobKind::Func {
             func_job = true;
             record.evaluation = Some(smoke);
@@ -831,6 +834,15 @@ fn execute_one(
     }
     // L3：build 阶段写在作业根目录的 build.log 归档进 logs/build.log（互不覆盖）。
     crate::pipeline::archive_build_log(&dir);
+    // 冒烟墙钟：L1 的 `phase_timings_s.smoke` 用它，不再写死 0.0。
+    if smoke_seconds > 0.0
+        && let Some(evaluation) = record.evaluation.as_mut()
+    {
+        evaluation
+            .details
+            .additional_properties
+            .insert("smoke_s".into(), json!(smoke_seconds));
+    }
     // L1 / L2：把本次 attempt 投影成 result.json 与 report.json。
     // 这两份是"给机器读的存证"与"给人/Agent 读的报告"，因此先补齐 environment 再落盘。
     if let Some(compilation) = &mut record.compilation {
