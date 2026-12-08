@@ -738,10 +738,33 @@ fn report_error(record: &JobRecord, details: &BTreeMap<String, Value>) -> Value 
         (code, None)
     };
     let retryable = matches!(eventual_code, "timeout" | "oom");
+    // 正确性失败时 `record.error` 是空的（那是"作业失败"，不是"流程异常"）。
+    // 这时候用诊断里的事实拼一句可执行的话，而不是留一句空洞的 "failed"。
+    let message = if message.is_empty() {
+        let diagnostics = details.get("diagnostics");
+        let mismatch = diagnostics
+            .and_then(|value| value.get("mismatch_count"))
+            .and_then(Value::as_i64);
+        let total = diagnostics
+            .and_then(|value| value.get("total_elements"))
+            .and_then(Value::as_i64);
+        match (eventual_code, mismatch, total) {
+            ("correctness_mismatch", Some(mismatch), Some(total)) => format!(
+                "correctness failed: {mismatch}/{total} elements outside tolerance (max_abs_error={:.3e})",
+                details
+                    .get("max_abs_error")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(f64::NAN)
+            ),
+            _ => "job failed without a message".to_string(),
+        }
+    } else {
+        message
+    };
     json!({
         "code": eventual_code,
         "retryable": retryable,
-        "message": if message.is_empty() { "job failed without a message".to_string() } else { message },
+        "message": message,
         "location": Value::Null,
         "hint": hint,
     })
