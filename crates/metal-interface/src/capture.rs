@@ -24,6 +24,13 @@ pub struct CaptureBudget {
     pub clusters: Option<Vec<String>>,
     /// 覆盖事件表（扁平名，见厂家的 CounterDecl.name）。
     pub events: Option<Vec<String>>,
+    /// 显式开启 ROI 门控：只在 harness 的 enable/disable 窗口内计数。
+    ///
+    /// `false`（默认）时按全进程采集 —— 那会把 import / JIT / reference / 初始化
+    /// 都算进去。**开启后若门控没触发，不得静默回退**到全进程计数：
+    /// metal 必须如实报 `roi_gated: false` + `degradation_reason`，
+    /// 由上层放弃这份被污染的计数。
+    pub roi_gated: bool,
 }
 
 impl Default for CaptureBudget {
@@ -36,6 +43,7 @@ impl Default for CaptureBudget {
             timeout_secs: 300,
             clusters: None,
             events: None,
+            roi_gated: false,
         }
     }
 }
@@ -67,6 +75,18 @@ pub struct Capture {
     pub unstable: bool,
     /// 采集总耗时（毫秒）。
     pub elapsed_ms: f64,
+    /// 计数是否真的只覆盖了 ROI 窗口（harness 的 enable/disable 之间）。
+    ///
+    /// `false` 有两种情况，必须用 `roi_degradation` 区分：
+    /// - 请求就没开门控（`roi_requested == false`）→ 正常，全进程计数；
+    /// - 请求开了门控但没触发 → **数据被污染**，上层应放弃这份计数。
+    pub roi_gated: bool,
+    /// 请求是否开启了 ROI 门控。
+    pub roi_requested: bool,
+    /// 门控未触发时的原因（如 `roi_gate_not_triggered`）；`None` 表示未请求或已触发。
+    pub roi_degradation: Option<String>,
+    /// ROI 窗口的实际时长（毫秒）；门控未生效时为 `None`。
+    pub roi_window_ms: Option<f64>,
 }
 
 /// scope 投影：描述这次采样到底覆盖了什么。
