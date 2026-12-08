@@ -109,5 +109,14 @@ pub struct CounterValue {
 pub struct DerivedValue {
     pub name: String,
     pub unit: Option<&'static str>,
+    /// 派生成功才有值；`None` 表示这个派生值这次不可用（**不是** 0）。
     pub value: Option<f64>,
+    /// `value == None` 且**原因是读数不足**时给出，例如
+    /// `denominator_zero` / `denominator_counter_unavailable` / `always_zero_on_a100`。
+    ///
+    /// 与 `CounterValue.supported` 的区别：那是"硬件没有这个计数器"（unsupported），
+    /// 这是"计数器有、也读到了，但不足以支撑这个派生值"（insufficient）。
+    /// 两者在 L1 里是并列的 `status`，都不允许用 0 冒充。
+    /// `None` 且本字段也是 `None` 时，engine 按 `unavailable` 处理。
+    pub insufficient: Option<String>,
 }

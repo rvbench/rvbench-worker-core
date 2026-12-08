@@ -3,7 +3,8 @@
 //! 分工（DRAFT_feedback §2.3 / §3.2）：
 //! - 本模块只做投影，不重新执行、不重新测量；所有数值来自 `JobRecord` 里已经算好的字段。
 //! - L2 只投影 L1 的权威统计（`median` 只有一份，别名 `p50` 不存在）。
-//! - 带 `quirk` 的硬件指标**不得**触发 `bottleneck_hints`（防误导红线）。
+//! - `status != "ok"`（`unsupported` / `unavailable` / `insufficient`）的硬件指标**不得**触发
+//!   `bottleneck_hints`（防误导红线）。
 //! - 缺席一律 `status: "unavailable" | "unsupported"` + `reason` + `value: null`，不用 0 冒充。
 //!
 //! 红线：本模块不出现任何厂家芯片名；簇 id、`core_arch` 全部来自 metal 的拓扑与采集结果。
@@ -105,7 +106,7 @@ pub fn build_result(record: &JobRecord, dir: &Path, environment: &Value) -> Valu
             "reference_ms": reference_ms,
             "speedup": speedup(&details, &reference_ms),
             "phase_timings_s": phase_timings(record, &details),
-            "hw_summary": hw_summary(&hardware),
+            "hw_summary": hw_summary(&hardware, &details.get("hw_insufficient").cloned().unwrap_or(Value::Null)),
         },
         "refs": refs(dir),
         "timestamps": {
@@ -450,7 +451,10 @@ fn phase_timings(record: &JobRecord, details: &BTreeMap<String, Value>) -> Value
 }
 
 /// 分簇 `hw_summary`：字段级缺席协议 + 三态稳定性。
-fn hw_summary(hardware: &Option<rvbench_worker_contract::HardwareMetrics>) -> Value {
+fn hw_summary(
+    hardware: &Option<rvbench_worker_contract::HardwareMetrics>,
+    insufficient: &Value,
+) -> Value {
     let Some(hardware) = hardware else {
         return json!({
             "captured": false,
@@ -486,11 +490,11 @@ fn hw_summary(hardware: &Option<rvbench_worker_contract::HardwareMetrics>) -> Va
             "stability": stability,
             "cv_max": cv_max,
             "metrics": {
-                "ipc": metric(cluster.derived.ipc, "derived_unavailable", Value::Null, Value::Null),
-                "l1d_miss_rate": metric(cluster.derived.l1d_miss_rate, "derived_unavailable", Value::Null, Value::Null),
-                "branch_miss_rate": metric(cluster.derived.branch_miss_rate, "derived_unavailable", Value::Null, Value::Null),
-                "stall_ratio": metric(cluster.derived.stall_ratio, "event_not_supported", Value::Null, Value::Null),
-                "core_busy": metric(cluster.derived.core_busy, "derived_unavailable", Value::Null, Value::Null),
+                "ipc": metric(cluster.derived.ipc, "derived_unavailable", insufficient_reason(insufficient, &cluster.cluster, "ipc", "denominator_zero_or_counter_unread")),
+                "l1d_miss_rate": metric(cluster.derived.l1d_miss_rate, "derived_unavailable", insufficient_reason(insufficient, &cluster.cluster, "l1d_miss_rate", "denominator_zero_or_counter_unread")),
+                "branch_miss_rate": metric(cluster.derived.branch_miss_rate, "derived_unavailable", insufficient_reason(insufficient, &cluster.cluster, "branch_miss_rate", "denominator_zero_or_counter_unread")),
+                "stall_ratio": metric(cluster.derived.stall_ratio, "event_not_supported", insufficient_reason(insufficient, &cluster.cluster, "stall_ratio", "denominator_zero_or_counter_unread")),
+                "core_busy": metric(cluster.derived.core_busy, "derived_unavailable", insufficient_reason(insufficient, &cluster.cluster, "core_busy", "wall_clock_missing")),
             },
         });
         by_cluster.insert(cluster.cluster.clone(), entry);
@@ -554,23 +558,45 @@ fn stability_of(cv_max: Option<f64>, unstable: bool) -> &'static str {    let So
     }
 }
 
-fn metric(value: Option<f64>, reason: &str, quirk: Value, note: Value) -> Value {
+/// 字段级缺席协议：`ok` 才能带数值；其余三态一律 `value: null` + `reason`。
+///
+/// - `unsupported`：硬件没有这个计数器（`event_not_supported` / `no_counter_on_k3`）；
+/// - `unavailable`：计数器存在但本次没采到（perf 缺失 / 权限 / 超预算）；
+/// - `insufficient`：计数器存在且读到了，但**不足以支撑这个派生值**（分母为 0、
+///   该簇恒 0、采样轮数不足）。这一态最容易误读成"0"，所以 reason 必填。
+///
+/// `insufficient_reason` 由 [`insufficient_reason`] 从 metal 侧信道取出；
+/// 取不到时用调用方给的兜底文案。
+fn metric(value: Option<f64>, unsupported_reason: &str, insufficient_reason: String) -> Value {
     match value {
         Some(value) => json!({
             "status": "ok",
             "value": value,
             "reason": Value::Null,
-            "quirk": quirk,
-            "semantic_note": note,
+        }),
+        None if unsupported_reason == "derived_unavailable" => json!({
+            "status": "insufficient",
+            "value": Value::Null,
+            "reason": insufficient_reason,
         }),
         None => json!({
             "status": "unsupported",
             "value": Value::Null,
-            "reason": reason,
-            "quirk": quirk,
-            "semantic_note": note,
+            "reason": unsupported_reason.to_string(),
         }),
     }
+}
+
+/// 从 `details.hw_insufficient` 侧信道取某簇某指标的缺席原因。
+///
+/// 形状：`{ "<cluster>": { "<metric>": "<reason>" } }`（由
+/// `pipeline::project_capture` 写入）。取不到就回退到调用方给的兜底文案。
+fn insufficient_reason(side: &Value, cluster: &str, metric: &str, fallback: &str) -> String {
+    side.get(cluster)
+        .and_then(|entry| entry.get(metric))
+        .and_then(Value::as_str)
+        .unwrap_or(fallback)
+        .to_string()
 }
 
 fn refs(dir: &Path) -> Value {
@@ -889,8 +915,9 @@ fn report_performance(
 
 /// 只基于已校验的分簇 `hw_summary` 生成 0–3 条提示。
 ///
-/// 红线：`status != "ok"` 或带 `quirk` 的指标**不得**触发告警（防止把 K3 的已知
-/// 语义反转/非标准口径当成瓶颈）。
+/// 红线：只有 `status == "ok"` 的指标能进规则。`unsupported`（硬件没有）、
+/// `unavailable`（本次没采到）、`insufficient`（读到了但不足以支撑派生）一律跳过，
+/// 否则会把"测不了/读数不可信"当成"算子有瓶颈"。
 fn bottleneck_hints(hw: &Value) -> Value {
     let mut hints: Vec<Value> = Vec::new();
     let Some(clusters) = hw.get("by_cluster").and_then(Value::as_object) else {
@@ -906,9 +933,6 @@ fn bottleneck_hints(hw: &Value) -> Value {
         let get = |name: &str| -> Option<f64> {
             let metric = metrics.get(name)?;
             if metric.get("status").and_then(Value::as_str) != Some("ok") {
-                return None;
-            }
-            if metric.get("quirk").map(Value::is_string).unwrap_or(false) {
                 return None;
             }
             metric.get("value").and_then(Value::as_f64)

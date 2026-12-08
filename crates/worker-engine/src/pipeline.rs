@@ -1193,12 +1193,19 @@ impl Pipeline {
         };
         match self.metal.capture(&invocation, budget) {
             Ok(capture) => {
-                let metrics = self.project_capture(&capture);
+                let (metrics, insufficient) = self.project_capture(&capture);
                 if let Ok(value) = serde_json::to_value(&metrics) {
                     phase
                         .details
                         .additional_properties
                         .insert("hardware".into(), value);
+                }
+                // 派生值"读数不足"的原因：wire 1.5.0 带不了，走 details 侧信道。
+                if !insufficient.is_null() {
+                    phase
+                        .details
+                        .additional_properties
+                        .insert("hw_insufficient".into(), insufficient);
                 }
                 phase.hardware = Some(metrics);
             }
@@ -1258,9 +1265,15 @@ impl Pipeline {
     }
 
     /// metal 的 wire-free 采集结果 → wire 的 `HardwareMetrics`。
-    fn project_capture(&self, capture: &Capture) -> HardwareMetrics {
+    ///
+    /// 返回值第二项是"派生值缺席且原因是读数不足"的侧信道：
+    /// `{ "<cluster>": { "<metric>": "<reason>" } }`，没有时为 `Value::Null`。
+    /// wire 1.5.0 的 `HwDerived` 带不了原因，所以它走 `PhaseResult.details`
+    /// 的自由字段（`additionalProperties: true`），由 L1 组装时读走。
+    fn project_capture(&self, capture: &Capture) -> (HardwareMetrics, Value) {
         let profile = self.metal.profile();
         let facts = self.metal.facts();
+        let mut hw_insufficient = Value::Null;
         let sampled: BTreeSet<&str> = capture
             .clusters
             .iter()
@@ -1311,7 +1324,27 @@ impl Pipeline {
                 derived: project_derived(&cluster.derived),
             })
             .collect();
-        HardwareMetrics {
+        // wire 1.5.0 的 HwDerived 只有 Option<f64>，带不了「为什么没有」。
+        // 派生值缺席的原因走 details 的自由字段侧信道（`PhaseResult.details`
+        // 是 additionalProperties:true，契约允许），由 L1 组装时读走。
+        let mut insufficient: serde_json::Map<String, Value> = serde_json::Map::new();
+        for cluster in capture.clusters.iter().filter(|cluster| cluster.sampled) {
+            let mut per_metric: serde_json::Map<String, Value> = serde_json::Map::new();
+            for value in &cluster.derived {
+                if value.value.is_none()
+                    && let Some(reason) = &value.insufficient
+                {
+                    per_metric.insert(value.name.clone(), json!(reason));
+                }
+            }
+            if !per_metric.is_empty() {
+                insufficient.insert(cluster.id.clone(), Value::Object(per_metric));
+            }
+        }
+        if !insufficient.is_empty() {
+            hw_insufficient = Value::Object(insufficient);
+        }
+        let metrics = HardwareMetrics {
             counters,
             derived: project_derived(&capture.derived),
             kernel: facts.kernel,
@@ -1327,7 +1360,8 @@ impl Pipeline {
             scope,
             topology,
             unstable: capture.unstable,
-        }
+        };
+        (metrics, hw_insufficient)
     }
 }
 
