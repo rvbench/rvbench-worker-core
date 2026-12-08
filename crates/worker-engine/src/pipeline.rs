@@ -1169,11 +1169,22 @@ impl Pipeline {
     }
 
     /// perf：独立 capture 预算；argv/env/cwd/threads 与 measure 同源（FINAL §7.1）。
+    ///
+    /// ROI 门控是 **AND 门控**：worker 策略允许（`hw.enabled` 且本次作业能采硬件）
+    /// **且**请求显式开启（`attributes.roi_trace`）。任一不满足就按全进程计数，
+    /// L1 如实报 `roi_gated: false`。
     pub fn perf(&self, built: &BuiltJob, phase: &mut PhaseResult) {
         if built.request.kind != JobKind::Performance || phase.status != PhaseStatus::Passed {
             return;
         }
-        let mut budget = self.capture_budget(&built.runtime_id);
+        let roi_requested = built
+            .request
+            .attributes
+            .as_ref()
+            .and_then(|attributes| attributes.additional_properties.get("roi_trace"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let mut budget = self.capture_budget(&built.runtime_id, roi_requested);
         if !budget.enabled {
             return;
         }
@@ -1213,6 +1224,27 @@ impl Pipeline {
                         .details
                         .additional_properties
                         .insert("hw_physical_clusters".into(), physical);
+                }
+                // ROI 门控的如实口径（wire 1.5.0 的 HardwareMetrics 带不了这三项）。
+                phase
+                    .details
+                    .additional_properties
+                    .insert("hw_roi_gated".into(), Value::Bool(capture.roi_gated));
+                phase
+                    .details
+                    .additional_properties
+                    .insert("hw_roi_requested".into(), Value::Bool(capture.roi_requested));
+                if let Some(window) = capture.roi_window_ms {
+                    phase
+                        .details
+                        .additional_properties
+                        .insert("hw_roi_window_ms".into(), json!(window));
+                }
+                if let Some(reason) = &capture.roi_degradation {
+                    phase
+                        .details
+                        .additional_properties
+                        .insert("hw_roi_degradation".into(), Value::String(reason.clone()));
                 }
                 phase.hardware = Some(metrics);
             }
@@ -1258,7 +1290,10 @@ impl Pipeline {
     }
 
     /// `HwConfig`（含 per-runtime 覆盖）→ metal 的采集预算。
-    fn capture_budget(&self, runtime: &str) -> CaptureBudget {
+    ///
+    /// `roi_gated` 由调用方按「worker 策略允许 AND 请求显式开启」的 AND 门控传入
+    /// （见 [`Self::perf`]）；默认 false，不因为配置里 `hw.enabled` 就自动门控。
+    fn capture_budget(&self, runtime: &str, roi_gated: bool) -> CaptureBudget {
         let hw = self.hw.for_runtime(runtime);
         CaptureBudget {
             enabled: hw.enabled,
@@ -1268,6 +1303,7 @@ impl Pipeline {
             timeout_secs: hw.timeout_secs,
             clusters: hw.clusters,
             events: hw.events,
+            roi_gated,
         }
     }
 

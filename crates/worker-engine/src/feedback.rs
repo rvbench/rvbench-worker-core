@@ -113,6 +113,7 @@ pub fn build_result(record: &JobRecord, dir: &Path, environment: &Value) -> Valu
                     .get("hw_physical_clusters")
                     .cloned()
                     .unwrap_or(Value::Null),
+                &roi_side_channel(&details),
             ),
         },
         "refs": refs(dir),
@@ -457,11 +458,36 @@ fn phase_timings(record: &JobRecord, details: &BTreeMap<String, Value>) -> Value
     })
 }
 
-/// 分簇 `hw_summary`：字段级缺席协议 + 三态稳定性 + 逻辑簇内的物理分块。
+/// 从 `details` 的 `hw_roi_*` 侧信道组装 L1 的 ROI 口径。
+///
+/// 形状（由 `pipeline::perf` 写入）：
+/// - `hw_roi_gated: bool` —— 计数是否真的只覆盖了 enable/disable 窗口；
+/// - `hw_roi_requested: bool` —— 是否真的建起了门控；
+/// - `hw_roi_window_ms: number`（可选）—— 窗口实际时长；
+/// - `hw_roi_degradation: string`（可选）—— 未生效的原因。
+///
+/// 缺失时一律按"没门控"处理：L1 的 `roi_gated` 报 false，绝不冒充。
+fn roi_side_channel(details: &BTreeMap<String, Value>) -> Value {
+    json!({
+        "gated": details
+            .get("hw_roi_gated")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        "requested": details
+            .get("hw_roi_requested")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        "window_ms": details.get("hw_roi_window_ms").cloned().unwrap_or(Value::Null),
+        "degradation": details.get("hw_roi_degradation").cloned().unwrap_or(Value::Null),
+    })
+}
+
+/// 分簇 `hw_summary`：字段级缺席协议 + 三态稳定性 + 逻辑簇内的物理分块 + ROI 口径。
 fn hw_summary(
     hardware: &Option<rvbench_worker_contract::HardwareMetrics>,
     insufficient: &Value,
     physical: &Value,
+    roi: &Value,
 ) -> Value {
     let Some(hardware) = hardware else {
         return json!({
@@ -515,13 +541,16 @@ fn hw_summary(
         "captured": true,
         "primary_cluster": hardware.scope.cluster.clone(),
         "stability_thresholds": {"warning_cv": WARNING_CV, "unstable_cv": UNSTABLE_CV},
-        // ROI 门控尚未落地（harness 侧 FIFO 未接线）：如实报 false，不冒充 gate 过的数据。
-        "roi_gated": false,
-        "roi_window_ms": hardware.scope.duration_ms,
+        // ROI 口径如实透传：门控未触发时 false，并在 degradation_reason 里写明原因。
+        "roi_gated": roi.get("gated").and_then(Value::as_bool).unwrap_or(false),
+        "roi_window_ms": roi.get("window_ms").cloned().unwrap_or(Value::Null),
         "privilege": Value::Null,
-        "degradation_reason": hardware.reason.as_ref().map(|_| "collector_note"),
+        "degradation_reason": roi
+            .get("degradation")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .or_else(|| hardware.reason.as_ref().map(|_| "collector_note".to_string())),
         "by_cluster": by_cluster,
-
     })
 }
 
