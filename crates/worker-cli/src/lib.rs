@@ -109,6 +109,30 @@ enum Command {
     Run,
     /// 运行期 flag 的本地运维入口（PLAN §8.6 / §8.11）。
     Flags(FlagsArgs),
+    /// L4 trace 包的本地只读导出（厂商脱敏汇聚用）。
+    Trace(TraceArgs),
+}
+
+/// `trace` 子命令的参数。
+#[derive(Args, Debug)]
+pub struct TraceArgs {
+    #[command(subcommand)]
+    pub command: TraceCommand,
+}
+
+#[derive(Subcommand, Debug, Clone)]
+pub enum TraceCommand {
+    /// 把一个作业的 `trace/` 导出成单行 JSONL。
+    ///
+    /// **只打包 `contains_user_code: false` 的文件**（`pmu-raw.json` /
+    /// `board-telemetry.json`），绝不导出候选源码、带符号汇编或编译器 IR。
+    Export {
+        /// 作业 id（`<data_dir>/jobs/<job_id>/trace`）。
+        job_id: String,
+        /// 追加到该 JSONL 文件；省略则写 stdout。
+        #[arg(long)]
+        output: Option<PathBuf>,
+    },
 }
 
 /// `flags` 子命令的参数（解析只在 cli；逻辑与校验来自 `engine::flags` 注册表）。
@@ -192,7 +216,88 @@ fn dispatch<V: Vendor>(cli: Cli) -> Result<()> {
             print!("{output}");
             Ok(())
         }
+        Command::Trace(args) => trace_command::<V>(&cli.config, &args.command),
     }
+}
+
+/// `trace export`：读 `<data_dir>/jobs/<job_id>/trace/`，按 manifest 的
+/// `contains_user_code` 过滤后导出单行 JSONL。
+///
+/// 脱敏红线由 manifest 驱动，不在本函数里另写一套判断：
+/// 厂家改了 manifest 就改了导出范围，不会出现"两处规则不一致"。
+fn trace_command<V: Vendor>(config_path: &Path, command: &TraceCommand) -> Result<()> {
+    let TraceCommand::Export { job_id, output } = command;
+    // job_id 来自命令行，必须挡住 `..` 与绝对路径，避免读到 jobs/ 之外。
+    anyhow::ensure!(
+        !job_id.is_empty()
+            && job_id.len() <= 64
+            && job_id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-'),
+        "job_id must be [A-Za-z0-9-]{{1,64}}"
+    );
+    let config = read_config::<V>(config_path)?;
+    let data_dir = V::engine(&config).data_dir.clone();
+    let trace_dir = data_dir.join("jobs").join(job_id).join("trace");
+    let manifest_path = trace_dir.join("trace-manifest.json");
+    let manifest: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(&manifest_path)
+            .with_context(|| format!("cannot read {}", manifest_path.display()))?,
+    )
+    .with_context(|| format!("{} is not valid JSON", manifest_path.display()))?;
+
+    let mut files = serde_json::Map::new();
+    let mut skipped: Vec<String> = Vec::new();
+    if let Some(entries) = manifest.get("files").and_then(|files| files.as_array()) {
+        for entry in entries {
+            let Some(path) = entry.get("path").and_then(|path| path.as_str()) else {
+                continue;
+            };
+            // manifest 里的 path 是相对文件名；拒绝任何带分隔符或 .. 的值。
+            anyhow::ensure!(
+                !path.contains('/') && !path.contains('\\') && !path.contains(".."),
+                "manifest file path {path} must be a plain file name"
+            );
+            if entry.get("contains_user_code").and_then(|flag| flag.as_bool()) == Some(true) {
+                skipped.push(path.to_string());
+                continue;
+            }
+            let bytes = std::fs::read(trace_dir.join(path))
+                .with_context(|| format!("cannot read {}", trace_dir.join(path).display()))?;
+            let value: serde_json::Value = serde_json::from_slice(&bytes)
+                .with_context(|| format!("{path} is not valid JSON"))?;
+            files.insert(path.to_string(), value);
+        }
+    }
+
+    let record = serde_json::json!({
+        "job_id": job_id,
+        "attempt_id": manifest.get("attempt_id"),
+        "profile": manifest.get("profile"),
+        "platform": manifest.get("platform"),
+        "kernel": manifest.get("kernel"),
+        "perf_version": manifest.get("perf_version"),
+        "hw_spec": manifest.get("hw_spec"),
+        "scope": manifest.get("scope"),
+        "degradation_reason": manifest.get("degradation_reason"),
+        "cluster_notes": manifest.get("cluster_notes"),
+        "files": files,
+        "redacted_files": skipped,
+    });
+    let line = serde_json::to_string(&record)? + "\n";
+    match output {
+        Some(path) => {
+            use std::io::Write;
+            let mut file = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+                .with_context(|| format!("cannot open {}", path.display()))?;
+            file.write_all(line.as_bytes())?;
+        }
+        None => print!("{line}"),
+    }
+    Ok(())
 }
 
 /// 读取厂家配置并装配 worker。
