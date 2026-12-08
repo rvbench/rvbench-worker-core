@@ -133,6 +133,11 @@ impl Console {
             .unwrap_or_default();
         let prefix = format!("rvbench_{}", self.service);
         let mut hist = BTreeMap::<(String, String, String, String), Vec<f64>>::new();
+        // hw_* 的聚合缓冲（见 metrics.json 的 4 个 family）。
+        let mut hw_capture = BTreeMap::<(String, String, String), u64>::new();
+        let mut hw_duration = BTreeMap::<String, Vec<f64>>::new();
+        let mut hw_supported = BTreeMap::<(String, String), u64>::new();
+        let mut hw_unstable = BTreeMap::<String, u64>::new();
         let mut groups = BTreeMap::<String, (Value, BTreeMap<String, (String, Value)>)>::new();
         for (r, origin) in jobs {
             *counts
@@ -180,6 +185,62 @@ impl Console {
                 .as_ref()
                 .map(|p| json!(p.details))
                 .unwrap_or(json!({}));
+            // hw_*：只读已落盘的 hardware，不重新推导任何派生值。
+            // 低基数约束（metrics.json 的 forbidden_dimensions）：标签只带
+            // cluster / runtime / outcome / counter name，绝不带 job_id。
+            if let Some(hardware) = r.evaluation.as_ref().and_then(|p| p.hardware.as_ref()) {
+                let runtime = runtime_stamp(&r.request)
+                    .and_then(|stamp| stamp["id"].as_str().map(str::to_owned))
+                    .unwrap_or_else(|| "unknown".to_string());
+                let clusters: Vec<String> = if hardware.per_cluster.is_empty() {
+                    hardware
+                        .scope
+                        .cluster
+                        .clone()
+                        .map(|cluster| vec![cluster])
+                        .unwrap_or_default()
+                } else {
+                    hardware
+                        .per_cluster
+                        .iter()
+                        .map(|cluster| cluster.cluster.clone())
+                        .collect()
+                };
+                let outcome = if hardware.unstable {
+                    "unstable"
+                } else if hardware.reason.is_some() {
+                    "degraded"
+                } else {
+                    "ok"
+                };
+                let duration_s = hardware
+                    .scope
+                    .duration_ms
+                    .filter(|ms| ms.is_finite() && *ms >= 0.)
+                    .map(|ms| ms / 1000.);
+                for cluster in &clusters {
+                    *hw_capture
+                        .entry((cluster.clone(), runtime.clone(), outcome.into()))
+                        .or_default() += 1;
+                    if let Some(seconds) = duration_s {
+                        hw_duration.entry(cluster.clone()).or_default().push(seconds);
+                    }
+                }
+                if hardware.unstable {
+                    *hw_unstable.entry(runtime.clone()).or_default() += 1;
+                }
+                for counter in &hardware.counters {
+                    let cluster = counter
+                        .cluster
+                        .clone()
+                        .or_else(|| hardware.scope.cluster.clone())
+                        .unwrap_or_else(|| "unknown".to_string());
+                    hw_supported.insert(
+                        (counter.name.clone(), cluster),
+                        u64::from(counter.supported),
+                    );
+                }
+            }
             let ms = samples(&eval, "samples_ms", r.request.repetitions);
             let reference = samples(&eval, "reference_samples_ms", r.request.repetitions);
             let implementation = r
@@ -357,6 +418,55 @@ impl Console {
                 &format!("{name}_count"),
                 &labels,
                 values.len() as f64,
+            );
+        }
+        // ---- hw_*：4 个低基数 family（metrics.json 已声明）----
+        for ((cluster, runtime, outcome), n) in hw_capture {
+            sample(
+                &mut v.metrics,
+                "rvbench_worker_hw_capture_total",
+                &format!("{base}cluster=\"{}\",runtime=\"{}\",outcome=\"{}\"", escape(&cluster), escape(&runtime), escape(&outcome)),
+                n as f64,
+            );
+        }
+        for (cluster, values) in hw_duration {
+            let labels = format!("{base}cluster=\"{}\"", escape(&cluster));
+            for le in [0.01, 0.05, 0.1, 0.5, 1., 5., 10., 30., 60., 300., 1800., f64::INFINITY] {
+                let bucket = if le.is_infinite() { "+Inf".into() } else { le.to_string() };
+                sample(
+                    &mut v.metrics,
+                    "rvbench_worker_hw_capture_duration_seconds_bucket",
+                    &format!("{labels},le=\"{bucket}\""),
+                    values.iter().filter(|value| **value <= le).count() as f64,
+                );
+            }
+            sample(
+                &mut v.metrics,
+                "rvbench_worker_hw_capture_duration_seconds_sum",
+                &labels,
+                values.iter().sum(),
+            );
+            sample(
+                &mut v.metrics,
+                "rvbench_worker_hw_capture_duration_seconds_count",
+                &labels,
+                values.len() as f64,
+            );
+        }
+        for ((name, cluster), supported) in hw_supported {
+            sample(
+                &mut v.metrics,
+                "rvbench_worker_hw_counter_supported",
+                &format!("{base}name=\"{}\",cluster=\"{}\"", escape(&name), escape(&cluster)),
+                supported as f64,
+            );
+        }
+        for (runtime, n) in hw_unstable {
+            sample(
+                &mut v.metrics,
+                "rvbench_worker_hw_unstable_total",
+                &format!("{base}runtime=\"{}\"", escape(&runtime)),
+                n as f64,
             );
         }
         *self.view.write().unwrap() = Arc::new(v);
