@@ -68,6 +68,11 @@ async fn health_capabilities_and_flags() {
     let health = parse(&body);
     assert_eq!(health["ok"], true);
     assert_eq!(health["service"], "rvbench-worker");
+    assert_eq!(
+        health["protocol_version"],
+        rvbench_worker_contract::protocol_version()
+    );
+    assert_eq!(health["worker_id"], support::WORKER_ID);
 
     let (status, body) = call(&router, "GET", "/capabilities", None).await;
     assert_eq!(status, StatusCode::OK);

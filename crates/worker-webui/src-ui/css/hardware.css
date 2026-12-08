@@ -1,0 +1,18 @@
+/* ===== hardware metrics (PhaseResult.hardware) ===== */
+.v-hw{display:grid;grid-template-columns:minmax(0,1fr) 190px;gap:10px}
+.v-hw-cells{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px}
+.v-hw-cell{border:1px solid var(--line);border-radius:10px;padding:10px 12px;background:var(--card)}
+.v-hw-cell.is-grey{border-style:dashed;background:var(--soft);color:var(--ink3)}
+.v-hw-top{display:flex;align-items:baseline;justify-content:space-between;gap:6px}
+.v-hw-name{font-size:12px;font-weight:600}
+.v-hw-pct{font-family:var(--mono);font-size:18px;font-weight:600;letter-spacing:-.3px}
+.v-hw-sub{font-family:var(--mono);font-size:10px;color:var(--ink3);margin-top:2px}
+.v-hw-bar{height:4px;border-radius:3px;background:var(--line);margin:8px 0 6px;overflow:hidden}
+.v-hw-bar i{display:block;height:100%;border-radius:3px}
+.v-hw-meta{font-family:var(--mono);font-size:10px;color:var(--ink2)}
+.v-hw-side{display:flex;flex-direction:column;gap:5px}
+.v-hw-kv{display:flex;align-items:baseline;justify-content:space-between;gap:8px;padding-bottom:4px;border-bottom:1px dashed var(--line);font-size:11px;color:var(--ink2)}
+.v-hw-kv b{font-family:var(--mono);font-size:12px;font-weight:600;color:var(--ink)}
+.v-hw-absent{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.v-hw-tag{font-family:var(--mono);font-size:10px;padding:3px 8px;border:1px dashed var(--line);border-radius:999px;color:var(--ink3)}
+@media (max-width:760px){.v-hw{grid-template-columns:1fr}}

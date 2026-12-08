@@ -17,7 +17,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process;
 
-const USAGE: &str = "usage: xtask <vendors|check> [--root <path>]";
+const USAGE: &str = "usage: xtask <vendors|check|build-ui> [--root <path>]";
 
 fn main() {
     match run() {
@@ -64,6 +64,7 @@ fn run() -> Result<i32, String> {
     match command.as_deref() {
         Some("vendors") => print_vendors(&root).map(|()| 0),
         Some("check") => check_all(&root),
+        Some("build-ui") => build_webui(&root).map(|()| 0),
         Some(other) => Err(format!("unknown command `{other}`; {}", USAGE)),
         None => Err(format!("missing command; {}", USAGE)),
     }
@@ -392,8 +393,10 @@ fn check_all(root: &Path) -> Result<i32, String> {
     for (name, dir) in &vendors {
         errors.extend(check_vendor(name, dir));
     }
+    // 单文件 WebUI 的产物一致性：src-ui/ 是唯一真相源，webui/console.html 是生成物。
+    errors.extend(check_webui(root));
     if errors.is_empty() {
-        println!("ok: {} vendor(s)", vendors.len());
+        println!("ok: {} vendor(s) (+ webui build in sync)", vendors.len());
         return Ok(0);
     }
     for error in &errors {
@@ -401,6 +404,105 @@ fn check_all(root: &Path) -> Result<i32, String> {
     }
     eprintln!("{} error(s) in {} vendor(s)", errors.len(), vendors.len());
     Ok(1)
+}
+
+// ------------------------------------------------------------------ webui
+
+/// 模块化源码目录（唯一真相源）。
+fn webui_src(root: &Path) -> PathBuf {
+    root.join("crates/worker-webui/src-ui")
+}
+
+/// 生成物：嵌入到 `rvbench-worker-webui` 的单文件控制台。
+fn webui_out(root: &Path) -> PathBuf {
+    root.join("crates/worker-webui/webui/console.html")
+}
+
+/// 按 `src-ui/manifest.txt` 的顺序拼出单文件。
+///
+/// 必须与 `crates/worker-webui/build-ui.py` 逐字节一致：两边都按 LF 归一化、
+/// 都 rstrip 每段末尾换行。任何一侧改动都要同步另一侧，否则 `check` 会报漂移。
+fn assemble_webui(src: &Path) -> Result<String, String> {
+    let read = |path: &Path| -> Result<String, String> {
+        fs::read_to_string(path)
+            .map(|text| text.replace("\r\n", "\n"))
+            .map_err(|error| format!("cannot read {}: {error}", path.display()))
+    };
+    let head = read(&src.join("head.html"))?;
+    let head = head.trim_end_matches('\n');
+    let manifest = read(&src.join("manifest.txt"))?;
+    let mut css: Vec<String> = Vec::new();
+    let mut js: Vec<String> = Vec::new();
+    for raw in manifest.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let (kind, rel) = line
+            .split_once(':')
+            .ok_or_else(|| format!("manifest 行缺少 `kind:path` 形式：`{line}`"))?;
+        let body = read(&src.join(rel))?;
+        let body = body.trim_end_matches('\n');
+        let part = format!("/* ===== {rel} ===== */\n{body}");
+        match kind {
+            "css" => css.push(part),
+            "js" => js.push(part),
+            other => return Err(format!("manifest 里有未知类型 `{other}`：`{line}`")),
+        }
+    }
+    Ok(format!(
+        "{head}\n<style>\n{}\n</style></head><body>\n<div class=\"boot\">正在加载控制台…</div>\n<script>\n\"use strict\";\n{}\n</script></body></html>\n",
+        css.join("\n"),
+        js.join("\n")
+    ))
+}
+
+fn check_webui(root: &Path) -> Vec<String> {
+    let src = webui_src(root);
+    if !src.is_dir() {
+        return Vec::new();
+    }
+    let built = match assemble_webui(&src) {
+        Ok(text) => text,
+        Err(error) => return vec![format!("crates/worker-webui/src-ui: {error}")],
+    };
+    let out = webui_out(root);
+    let current = match fs::read(&out) {
+        Ok(bytes) => String::from_utf8_lossy(&bytes).replace("\r\n", "\n"),
+        Err(error) => {
+            return vec![format!(
+                "crates/worker-webui/webui/console.html: cannot read: {error}"
+            )];
+        }
+    };
+    if current != built {
+        return vec![format!(
+            "crates/worker-webui/webui/console.html 与 src-ui 漂移（产物 {} 字节 / 应为 {} 字节）：跑 `cargo run -p xtask -- build-ui` 重新生成，不要手改产物",
+            current.len(),
+            built.len()
+        )];
+    }
+    Vec::new()
+}
+
+fn build_webui(root: &Path) -> Result<(), String> {
+    let src = webui_src(root);
+    if !src.is_dir() {
+        return Err(format!(
+            "{} 不存在：这不是 worker-core 工作区？",
+            src.display()
+        ));
+    }
+    let built = assemble_webui(&src)?;
+    let out = webui_out(root);
+    if let Some(parent) = out.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|error| format!("cannot create {}: {error}", parent.display()))?;
+    }
+    let bytes = built.as_bytes();
+    fs::write(&out, bytes).map_err(|error| format!("cannot write {}: {error}", out.display()))?;
+    println!("wrote {} ({} bytes)", out.display(), bytes.len());
+    Ok(())
 }
 
 fn check_vendor(name: &str, dir: &Path) -> Vec<String> {

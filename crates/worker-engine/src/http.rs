@@ -440,8 +440,13 @@ async fn flag_unset(
 // 既有路由
 // ---------------------------------------------------------------------------
 
-async fn healthz() -> Json<serde_json::Value> {
-    Json(json!({"ok":true,"service":"rvbench-worker","protocol_version":"1.0.0"}))
+async fn healthz(State(worker): State<Arc<Executor>>) -> Json<serde_json::Value> {
+    Json(json!({
+        "ok": true,
+        "service": "rvbench-worker",
+        "protocol_version": rvbench_worker_contract::protocol_version(),
+        "worker_id": worker.identity().worker_id,
+    }))
 }
 
 async fn capabilities(

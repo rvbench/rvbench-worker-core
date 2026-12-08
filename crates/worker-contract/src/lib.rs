@@ -23,6 +23,19 @@ pub mod json;
 pub use json::{load_json, parse_json, spec_digest};
 
 pub const SPEC: &str = include_str!("../openapi.json");
+/// Wire protocol version declared in `openapi.json` (`info.version`), parsed once from `SPEC`.
+pub fn protocol_version() -> &'static str {
+    static VERSION: OnceLock<String> = OnceLock::new();
+    VERSION
+        .get_or_init(|| {
+            let spec: Value = serde_json::from_str(SPEC).expect("checked contract");
+            spec["info"]["version"]
+                .as_str()
+                .expect("contract info.version must be a string")
+                .to_owned()
+        })
+        .as_str()
+}
 /// Minimal valid JobRequest used by manager / worker tests and tooling.
 pub const EXAMPLE_JOB: &str = include_str!("../examples/job.json");
 pub fn validate(name: &str, value: &Value) -> Result<()> {

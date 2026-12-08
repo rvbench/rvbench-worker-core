@@ -1,0 +1,26 @@
+# Deterministic single-file console.html assembly manifest (consumed by xtask & build-ui.py)
+css:css/base.css
+css:css/admin.css
+css:css/entry.css
+css:css/facilities.css
+css:css/leaderboard.css
+css:css/profile.css
+css:css/results.css
+css:css/status.css
+css:css/submit.css
+css:css/hardware.css
+css:css/worker.css
+js:js/core-base.js
+js:js/adapter-manager.js
+js:js/adapter-worker.js
+js:js/views/hw-panel.js
+js:js/views/status-manager.js
+js:js/views/submit-manager.js
+js:js/views/results-manager.js
+js:js/views/leaderboard-manager.js
+js:js/views/profile.js
+js:js/views/admin.js
+js:js/views/facilities.js
+js:js/views/entry.js
+js:js/views/worker-views.js
+js:js/boot.js
