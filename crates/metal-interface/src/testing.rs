@@ -195,6 +195,8 @@ impl Metal for FakeMetal {
             roi_requested: false,
             roi_degradation: None,
             roi_window_ms: None,
+            telemetry_before: None,
+            telemetry_after: None,
         })
     }
 
