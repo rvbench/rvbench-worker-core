@@ -191,6 +191,10 @@ impl Metal for FakeMetal {
             reason: None,
             unstable: false,
             elapsed_ms: 1.0,
+            roi_gated: false,
+            roi_requested: false,
+            roi_degradation: None,
+            roi_window_ms: None,
         })
     }
 
