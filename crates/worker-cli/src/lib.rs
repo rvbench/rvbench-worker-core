@@ -237,7 +237,11 @@ fn trace_command<V: Vendor>(config_path: &Path, command: &TraceCommand) -> Resul
         "job_id must be [A-Za-z0-9-]{{1,64}}"
     );
     let config = read_config::<V>(config_path)?;
-    let data_dir = V::engine(&config).data_dir.clone();
+    // data_dir 可缺省（直连 worker 不落盘历史时）；trace export 必须有它才能定位作业。
+    let data_dir = V::engine(&config)
+        .data_dir
+        .clone()
+        .context("trace export needs data_dir in the worker config")?;
     let trace_dir = data_dir.join("jobs").join(job_id).join("trace");
     let manifest_path = trace_dir.join("trace-manifest.json");
     let manifest: serde_json::Value = serde_json::from_str(
