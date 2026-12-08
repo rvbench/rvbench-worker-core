@@ -1223,7 +1223,7 @@ impl Pipeline {
                     phase
                         .details
                         .additional_properties
-                        .insert("hw_physical_clusters".into(), physical);
+                        .insert("hw_physical_clusters".into(), physical.clone());
                 }
                 // ROI 门控的如实口径（wire 1.5.0 的 HardwareMetrics 带不了这三项）。
                 phase
@@ -1246,6 +1246,17 @@ impl Pipeline {
                         .additional_properties
                         .insert("hw_roi_degradation".into(), Value::String(reason.clone()));
                 }
+                // L4 trace 包：只在 ROI 门控真的生效时落盘（默认不生成）。
+                // 失败只影响 trace 自身，绝不影响作业结论。
+                let _ = crate::trace::write_trace(
+                    &built.dir.file_name().map(|name| name.to_string_lossy().to_string()).unwrap_or_default(),
+                    "",
+                    &built.dir,
+                    Some(&metrics),
+                    &capture,
+                    capture.roi_gated,
+                    &physical,
+                );
                 phase.hardware = Some(metrics);
             }
             Err(error) => {

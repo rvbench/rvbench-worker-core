@@ -87,6 +87,17 @@ pub struct Capture {
     pub roi_degradation: Option<String>,
     /// ROI 窗口的实际时长（毫秒）；门控未生效时为 `None`。
     pub roi_window_ms: Option<f64>,
+    /// 采样前后的板卡温频快照（wire-free 的键值对；读不到的项直接缺席）。
+    ///
+    /// 约定键（厂家可扩展，但不要改已有键名）：
+    /// - `cluster_temps_mc`: `"<name>=<毫摄氏度>"`，如 `thermal_cluster0=51000`；
+    /// - `cpu_freq_khz`: `"cpu<N>=<kHz>"`；
+    /// - `governor`: 调频策略；
+    /// - `freq_dropped`: `"true" | "false"`，前后频点对比派生。
+    ///
+    /// 只有 `true`（true 侧可解析）时才填；它不参与任何判定，只作归因证据。
+    pub telemetry_before: Option<Vec<(String, String)>>,
+    pub telemetry_after: Option<Vec<(String, String)>>,
 }
 
 /// scope 投影：描述这次采样到底覆盖了什么。

@@ -34,6 +34,7 @@ pub mod feedback;
 pub mod flags;
 pub mod http;
 pub mod pipeline;
+pub mod trace;
 
 pub use config::{EngineConfig, HwConfig, RuntimeOverrides};
 pub use control::Control;
