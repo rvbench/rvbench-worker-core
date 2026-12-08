@@ -42,6 +42,66 @@ use serde_json::{Value, json};
 
 use crate::config::{EngineConfig, HwConfig};
 
+// ---------------------------------------------------------------------------
+// L3 分阶段日志（DRAFT_feedback §4.1）
+// ---------------------------------------------------------------------------
+//
+// 每个阶段写自己的文件，互不覆盖：build / smoke / measure / observe。
+// 单个文件有硬上限，超限保留头尾（中间截断标记写明丢了多少字节），
+// 这样"编译失败"仍然能看到第一处 error，"进程被杀"也能看到最后一行栈。
+
+/// build 日志上限 1 MiB。
+const BUILD_LOG_CAP: usize = 1024 * 1024;/// 运行期阶段日志上限 256 KiB。
+const STAGE_LOG_CAP: usize = 256 * 1024;
+
+/// 把一段输出按上限截断成"头 + 截断标记 + 尾"。
+fn head_tail(bytes: &[u8], cap: usize) -> Vec<u8> {
+    if bytes.len() <= cap {
+        return bytes.to_vec();
+    }
+    let keep = cap / 2;
+    let dropped = bytes.len() - keep * 2;
+    let mut out = Vec::with_capacity(cap + 64);
+    out.extend_from_slice(&bytes[..keep]);
+    out.extend_from_slice(format!("\n…[truncated {dropped} bytes]…\n").as_bytes());
+    out.extend_from_slice(&bytes[bytes.len() - keep..]);
+    out
+}
+
+/// 写一个阶段日志。失败只记 debug 日志，绝不影响作业结论。
+fn write_stage_log(dir: &std::path::Path, name: &str, body: &[u8], cap: usize) {
+    if body.is_empty() {
+        return;
+    }
+    let logs = dir.join("logs");
+    if std::fs::create_dir_all(&logs).is_err() {
+        return;
+    }
+    let _ = std::fs::write(logs.join(name), head_tail(body, cap));
+}
+
+/// 把 build 阶段写在作业根目录的 `build.log` 归档进 `logs/build.log`。
+pub(crate) fn archive_build_log(dir: &std::path::Path) {
+    if let Ok(bytes) = std::fs::read(dir.join("build.log")) {
+        write_stage_log(dir, "build.log", &bytes, BUILD_LOG_CAP);
+    }
+}
+
+/// 中位数：偶数个样本取中间两个的均值。L1 的权威聚合只在这里做一次。
+fn median_of(samples: &[f64]) -> Option<f64> {
+    let mut values: Vec<f64> = samples.iter().copied().filter(|v| v.is_finite()).collect();
+    if values.is_empty() {
+        return None;
+    }
+    values.sort_by(|left, right| left.partial_cmp(right).unwrap_or(std::cmp::Ordering::Equal));
+    let middle = values.len() / 2;
+    Some(if values.len() % 2 == 0 {
+        (values[middle - 1] + values[middle]) / 2.0
+    } else {
+        values[middle]
+    })
+}
+
 fn parse_manifest(bytes: &[u8]) -> Result<Value, ProgramViolation> {
     rvbench_runtime_interface::manifest::parse_manifest(bytes)
 }
@@ -310,6 +370,12 @@ impl BuiltJob {
 }
 
 /// 厂家无关的流水线：一个 wire backend + 一台机器 + 一组注入的 provider。
+/// 一个阶段的运行结果（两遍执行需要各自的墙钟）。
+struct StageRun {
+    validated: rvbench_runtime_interface::ValidatedResult,
+    elapsed_s: f64,
+}
+
 pub struct Pipeline {
     backend: BackendId,
     metal: Box<dyn Metal>,
@@ -915,9 +981,148 @@ impl Pipeline {
         })
     }
 
-    /// 测量阶段：job.kind、剩余预算；result 校验通过后返回 PhaseResult（evaluation.json 由 engine 落盘）。
+    /// 测量阶段：按 kind 决定遍数。
+    ///
+    /// - `performance` 走**两遍解耦**：Pass 1 注入 `RVBENCH_SKIP_REFERENCE=1` 只测候选
+    ///   （日志落 `logs/measure.*`），Pass 2 是观测遍，负责 reference 计时、数值校验与
+    ///   诊断（日志落 `logs/observe.*`）。L1 的 `samples_ms` 一律取 Pass 1，
+    ///   `reference_samples_ms` / `correct` / `diagnostics` 取 Pass 2。
+    /// - `correctness` 单遍，日志落 `logs/observe.*`（它本来就含 reference 校验）。
+    ///
+    /// 兼容性：老 harness 不认 `RVBENCH_SKIP_REFERENCE` 时 Pass 1 会照常算 reference
+    /// （多花一次参考实现的耗时，但结论正确），因此不会把"没升级的板子"判成失败。
     pub fn measure(&self, built: &BuiltJob) -> Result<PhaseResult, JobFailure> {
-        let kind = built.request.kind.clone();
+        match built.request.kind {
+            JobKind::Performance => self.measure_two_pass(built),
+            _ => self.measure_single(built, "observe"),
+        }
+    }
+
+    /// 单遍测量（correctness / 兼容路径）。
+    fn measure_single(&self, built: &BuiltJob, stage: &str) -> Result<PhaseResult, JobFailure> {
+        let run = self.run_stage(built, built.request.kind.clone(), &built.invocation_env, stage)?;
+        if !run.validated.correct {
+            let mut phase =
+                rvbench_runtime_interface::phase(run.validated.value, Vec::new()).map_err(
+                    |error| {
+                        JobFailure::run(
+                            RunFailureKind::Internal,
+                            "measure-phase",
+                            json!({"error": error.to_string()}),
+                        )
+                    },
+                )?;
+            phase.status = PhaseStatus::Failed;
+            phase.details.additional_properties.insert(
+                "failure".into(),
+                json!({"kind": "run-failed", "check": "correct"}),
+            );
+            return Ok(phase);
+        }
+        rvbench_runtime_interface::phase(run.validated.value, Vec::new()).map_err(|error| {
+            JobFailure::run(
+                RunFailureKind::Internal,
+                "measure-phase",
+                json!({"error": error.to_string()}),
+            )
+        })
+    }
+
+    /// 两遍解耦测量（kind=performance）。
+    fn measure_two_pass(&self, built: &BuiltJob) -> Result<PhaseResult, JobFailure> {
+        let mut pass1_env: Vec<(String, String)> = built
+            .invocation_env
+            .iter()
+            .filter(|(key, _)| key != "RVBENCH_SKIP_REFERENCE")
+            .cloned()
+            .collect();
+        pass1_env.push(("RVBENCH_SKIP_REFERENCE".to_string(), "1".to_string()));
+
+        let pass1 = self.run_stage(built, JobKind::Performance, &pass1_env, "measure")?;
+        if !pass1.validated.correct {
+            // 老 harness 没有 skip 语义时，Pass 1 会真的做比较；判错就地结束，不空跑 Pass 2。
+            let mut phase =
+                rvbench_runtime_interface::phase(pass1.validated.value, Vec::new()).map_err(
+                    |error| {
+                        JobFailure::run(
+                            RunFailureKind::Internal,
+                            "measure-phase",
+                            json!({"error": error.to_string()}),
+                        )
+                    },
+                )?;
+            phase.status = PhaseStatus::Failed;
+            phase.details.additional_properties.insert(
+                "failure".into(),
+                json!({"kind": "run-failed", "check": "correct", "pass": 1}),
+            );
+            return Ok(phase);
+        }
+        let median = median_of(pass1.validated.samples_ms.as_deref().unwrap_or(&[]));
+
+        let pass2 = self.run_stage(
+            built,
+            JobKind::Performance,
+            &built.invocation_env,
+            "observe",
+        )?;
+
+        // L1 只留一份权威数据：样本与 median 取 Pass 1，参考与校验取 Pass 2。
+        let mut value = pass1.validated.value.clone();
+        if let Some(object) = value.as_object_mut() {
+            object.remove("reference_skipped");
+            object.insert("correct".into(), Value::Bool(pass2.validated.correct));
+            if let Some(reference) = &pass2.validated.reference_samples_ms {
+                object.insert("reference_samples_ms".into(), json!(reference));
+            }
+            if let Some(median) = median {
+                object.insert("median_ms".into(), json!(median));
+            }
+            for key in [
+                "diagnostics",
+                "max_abs_error",
+                "output_sha256",
+                "coverage",
+                "programs",
+            ] {
+                if let Some(field) = pass2.validated.value.get(key) {
+                    object.insert(key.to_string(), field.clone());
+                }
+            }
+            object.insert(
+                "pass_timings_s".into(),
+                json!({
+                    "measure_pure": pass1.elapsed_s,
+                    "observe": pass2.elapsed_s,
+                }),
+            );
+        }
+        let mut phase = rvbench_runtime_interface::phase(value, Vec::new()).map_err(|error| {
+            JobFailure::run(
+                RunFailureKind::Internal,
+                "measure-phase",
+                json!({"error": error.to_string()}),
+            )
+        })?;
+        if !pass2.validated.correct {
+            phase.status = PhaseStatus::Failed;
+            phase.details.additional_properties.insert(
+                "failure".into(),
+                json!({"kind": "run-failed", "check": "correct", "pass": 2}),
+            );
+        }
+        Ok(phase)
+    }
+
+    /// 跑一个阶段：argv 由 kind 决定，输出写 `logs/<stage>.{stdout,stderr}.log`，
+    /// 退出码与 result 校验失败都翻成 `JobFailure`。
+    fn run_stage(
+        &self,
+        built: &BuiltJob,
+        kind: JobKind,
+        env: &[(String, String)],
+        stage: &str,
+    ) -> Result<StageRun, JobFailure> {
         let key = built.invocation_key(
             kind,
             built.request.warmup as u32,
@@ -936,35 +1141,30 @@ impl Pipeline {
             args: &args,
             dir: &built.dir,
             timeout: built.remaining(),
-            env: &built.invocation_env,
+            env,
         };
+        let started = Instant::now();
         let output = self.run_captured(&invocation, built.limits())?;
-        check_exit(&output, &built.program, "measure")?;
+        let elapsed_s = started.elapsed().as_secs_f64();
+        write_stage_log(
+            &built.dir,
+            &format!("{stage}.stdout.log"),
+            output.stdout.as_bytes(),
+            STAGE_LOG_CAP,
+        );
+        write_stage_log(
+            &built.dir,
+            &format!("{stage}.stderr.log"),
+            output.stderr.as_bytes(),
+            STAGE_LOG_CAP,
+        );
+        check_exit(&output, &built.program, stage)?;
         let value = rvbench_runtime_interface::parse_result_line(&output.stdout)
             .map_err(JobFailure::run_result_violation)?;
         let validated = validate_result(&value, &key).map_err(JobFailure::run_result_violation)?;
-        if !validated.correct {
-            let mut phase =
-                rvbench_runtime_interface::phase(value, Vec::new()).map_err(|error| {
-                    JobFailure::run(
-                        RunFailureKind::Internal,
-                        "measure-phase",
-                        json!({"error": error.to_string()}),
-                    )
-                })?;
-            phase.status = PhaseStatus::Failed;
-            phase.details.additional_properties.insert(
-                "failure".into(),
-                json!({"kind": "run-failed", "check": "correct"}),
-            );
-            return Ok(phase);
-        }
-        rvbench_runtime_interface::phase(validated.value, Vec::new()).map_err(|error| {
-            JobFailure::run(
-                RunFailureKind::Internal,
-                "measure-phase",
-                json!({"error": error.to_string()}),
-            )
+        Ok(StageRun {
+            validated,
+            elapsed_s,
         })
     }
 

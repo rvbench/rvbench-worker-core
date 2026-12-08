@@ -829,7 +829,10 @@ fn execute_one(
             ));
         }
     }
-    // engine 追加 environment（console 的排名分组读 compilation.details.environment）。
+    // L3：build 阶段写在作业根目录的 build.log 归档进 logs/build.log（互不覆盖）。
+    crate::pipeline::archive_build_log(&dir);
+    // L1 / L2：把本次 attempt 投影成 result.json 与 report.json。
+    // 这两份是"给机器读的存证"与"给人/Agent 读的报告"，因此先补齐 environment 再落盘。
     if let Some(compilation) = &mut record.compilation {
         compilation
             .details
@@ -844,6 +847,7 @@ fn execute_one(
             .entry("environment".into())
             .or_insert_with(|| environment.clone());
     }
+    crate::feedback::write_artifacts(&record, &dir, &environment);
     // evaluation.json 由 **worker** 写（runtime 禁止写，FINAL §5.1/§5.7）。
     if let Some(evaluation) = &record.evaluation {
         let payload = if func_job {

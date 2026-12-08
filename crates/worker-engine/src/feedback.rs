@@ -1,0 +1,941 @@
+//! 四级反馈的**落盘组装**：把一次 attempt 的事实投影成 L1 `result.json` 与 L2 `report.json`。
+//!
+//! 分工（DRAFT_feedback §2.3 / §3.2）：
+//! - 本模块只做投影，不重新执行、不重新测量；所有数值来自 `JobRecord` 里已经算好的字段。
+//! - L2 只投影 L1 的权威统计（`median` 只有一份，别名 `p50` 不存在）。
+//! - 带 `quirk` 的硬件指标**不得**触发 `bottleneck_hints`（防误导红线）。
+//! - 缺席一律 `status: "unavailable" | "unsupported"` + `reason` + `value: null`，不用 0 冒充。
+//!
+//! 红线：本模块不出现任何厂家芯片名；簇 id、`core_arch` 全部来自 metal 的拓扑与采集结果。
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use rvbench_worker_contract::{JobRecord, PhaseResult, PhaseStatus, split_runtime_ref};
+use serde_json::{Value, json};
+
+/// L1 的 schema 版本（与 `rvbench/contracts/schemas/job_result.schema.json` 对齐）。
+pub const RESULT_SCHEMA: &str = "rvbench-result/1.0";
+/// L2 的 schema 版本。
+pub const REPORT_SCHEMA: &str = "rvbench-report/1.0";
+
+/// 三态稳定性默认阈值（可由 suite / 作业覆盖；此处写的是当次生效值）。
+const WARNING_CV: f64 = 0.05;
+const UNSTABLE_CV: f64 = 0.10;
+
+/// `logs/` 下允许的阶段，顺序即 UI 的展示顺序。
+const STAGES: [&str; 4] = ["build", "smoke", "measure", "observe"];
+
+/// 组装 L1 `result.json`。
+pub fn build_result(record: &JobRecord, dir: &Path, environment: &Value) -> Value {
+    let request = &record.request;
+    let request_value = serde_json::to_value(request).unwrap_or(Value::Null);
+    let source = request.source.clone().unwrap_or_default();
+    let details = evaluation_details(record);
+    let compilation_details = compilation_details(record);
+
+    let candidate_ms = latency_block(&details, "samples_ms", "median_ms");
+    let reference_ms = reference_block(&details);
+    let hardware = record
+        .evaluation
+        .as_ref()
+        .and_then(|phase| phase.hardware.clone());
+
+    json!({
+        "schema_version": RESULT_SCHEMA,
+        "job_id": record.job_id,
+        "attempt_id": record.attempt_id.clone().unwrap_or_else(|| record.job_id.clone()),
+        "attempt_seq": 1,
+        "lineage": {
+            "parent_job_id": Value::Null,
+            "replayed_from": Value::Null,
+            "replay_mode": Value::Null,
+            "suite_run_id": Value::Null,
+        },
+        "verdict": {
+            "state": state_text(record),
+            "failure_stage": failure_stage(record),
+            "failure_code": failure_code(record),
+            "formal": true,
+            "leaderboard_eligible": record.state == rvbench_worker_contract::JobState::Done
+                && details.get("correct").and_then(Value::as_bool) != Some(false),
+            "ineligible_reasons": ineligible_reasons(record, &details),
+        },
+        "replay_spec": {
+            "request_sha256": rvbench_worker_contract::json::spec_digest(&request_value),
+            "source": {
+                "sha256": rvbench_runtime_interface::sha256_hex(source.as_bytes()),
+                "size_bytes": source.len(),
+                "source_kind": request.source_kind.as_ref().map(|kind| json!(kind)),
+                "entry": request.entry.clone().unwrap_or_else(|| "candidate".to_string()),
+            },
+            "workload": {
+                "op": request.op,
+                "shape": request.shape,
+                "dtype": request.dtype,
+                "seed": request.seed,
+                "suite": request.suite,
+                "case": request.case,
+                "redacted": false,
+            },
+            "execution": {
+                "kind": request.kind,
+                "warmup": request.warmup,
+                "repetitions": request.repetitions,
+                "timeout_secs": request.timeout_secs,
+                "requested_threads": details.get("requested_threads"),
+                "granted_threads": details.get("granted_threads"),
+                "roi_trace": request
+                    .attributes
+                    .as_ref()
+                    .and_then(|attributes| attributes.additional_properties.get("roi_trace"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+            },
+        },
+        "environment_fingerprint": fingerprint(record, request_value.get("runtime"), environment),
+        "metrics": {
+            "correct": details.get("correct"),
+            "atol": details.get("atol"),
+            "rtol": details.get("rtol"),
+            "max_abs_error": details.get("max_abs_error"),
+            "max_rel_error": details.get("max_rel_error"),
+            "output_sha256": details.get("output_sha256"),
+            "checksum": details.get("checksum"),
+            "candidate_ms": candidate_ms,
+            "reference_ms": reference_ms,
+            "speedup": speedup(&details, &reference_ms),
+            "phase_timings_s": phase_timings(record, &details),
+            "hw_summary": hw_summary(&hardware, &details),
+        },
+        "refs": refs(dir, &hardware, &request.kind),
+        "timestamps": {
+            "submitted_at": record.submitted_at,
+            "started_at": record.started_at,
+            "finished_at": record.finished_at,
+        },
+        // 兼容字段：1.5.0 的扁平统计保留在 L2 侧投影里，这里不放第二份。
+        "_compat": {
+            "worker_id": record.worker_id,
+            "board_id": record.board_id,
+            "compilation_status": record.compilation.as_ref().map(|phase| format!("{:?}", phase.status)),
+            "environment_probe_ms": compilation_details.get("environment").and_then(|env| env.get("probe_ms")),
+        },
+    })
+}
+
+/// 组装 L2 `report.json`（面向人类与 Agent，< 3 KiB 量级）。
+pub fn build_report(record: &JobRecord, result: &Value, dir: &Path) -> Value {
+    let details = evaluation_details(record);
+    let compilation = compilation_details(record);
+    let hardware = record
+        .evaluation
+        .as_ref()
+        .and_then(|phase| phase.hardware.clone());
+    let summary_metrics = result.get("metrics").cloned().unwrap_or(Value::Null);
+    let hw = summary_metrics
+        .get("hw_summary")
+        .cloned()
+        .unwrap_or(Value::Null);
+
+    json!({
+        "schema_version": REPORT_SCHEMA,
+        "job_id": record.job_id,
+        "attempt_id": result.get("attempt_id").cloned().unwrap_or(Value::Null),
+        "stage": report_stage(record),
+        "outcome": report_outcome(record, &details),
+        "summary": summary_line(record, &details),
+        "error": report_error(record, &details),
+        "compilation": report_compilation(&compilation, &details),
+        "correctness": report_correctness(&details),
+        "performance": report_performance(&details, &summary_metrics, &hw),
+        "available_logs": available_logs(dir),
+        "redacted": false,
+        "trace_included": false,
+        "_compat": {
+            "hardware_captured": hardware.is_some(),
+            "hardware_reason": hardware.as_ref().and_then(|hw| hw.reason.clone()),
+        },
+    })
+}
+
+/// 把两份产物写进作业目录。写失败不影响作业结论（只在 stderr 留痕）。
+pub fn write_artifacts(record: &JobRecord, dir: &Path, environment: &Value) -> (Value, Value) {
+    let result = build_result(record, dir, environment);
+    let report = build_report(record, &result, dir);
+    if let Ok(bytes) = serde_json::to_vec_pretty(&result) {
+        let _ = std::fs::write(dir.join("result.json"), bytes);
+    }
+    if let Ok(bytes) = serde_json::to_vec_pretty(&report) {
+        let _ = std::fs::write(dir.join("report.json"), bytes);
+    }
+    (result, report)
+}
+
+// ---------------------------------------------------------------------------
+// 投影细节
+// ---------------------------------------------------------------------------
+
+fn evaluation_details(record: &JobRecord) -> BTreeMap<String, Value> {
+    record
+        .evaluation
+        .as_ref()
+        .map(|phase| phase.details.additional_properties.clone())
+        .unwrap_or_default()
+}
+
+fn compilation_details(record: &JobRecord) -> BTreeMap<String, Value> {
+    record
+        .compilation
+        .as_ref()
+        .map(|phase| phase.details.additional_properties.clone())
+        .unwrap_or_default()
+}
+
+fn state_text(record: &JobRecord) -> String {
+    serde_json::to_value(&record.state)
+        .ok()
+        .and_then(|value| value.as_str().map(str::to_owned))
+        .unwrap_or_else(|| "unknown".to_string())
+}
+
+fn failure_stage(record: &JobRecord) -> Value {
+    if record.compilation.as_ref().is_some_and(phase_failed) {
+        return json!("build");
+    }
+    if record.evaluation.as_ref().is_some_and(phase_failed) {
+        return json!("measure");
+    }
+    Value::Null
+}
+
+fn phase_failed(phase: &PhaseResult) -> bool {
+    phase.status == PhaseStatus::Failed
+}
+
+fn failure_code(record: &JobRecord) -> Value {
+    for phase in [record.evaluation.as_ref(), record.compilation.as_ref()]
+        .into_iter()
+        .flatten()
+    {
+        if let Some(failure) = phase.details.additional_properties.get("failure")
+            && let Some(kind) = failure.get("kind").and_then(Value::as_str)
+        {
+            return json!(kind);
+        }
+    }
+    Value::Null
+}
+
+fn ineligible_reasons(record: &JobRecord, details: &BTreeMap<String, Value>) -> Vec<String> {
+    let mut reasons = Vec::new();
+    if record.state != rvbench_worker_contract::JobState::Done {
+        reasons.push(format!("state={}", state_text(record)));
+    }
+    if details.get("correct").and_then(Value::as_bool) == Some(false) {
+        reasons.push("correctness_failed".to_string());
+    }
+    if record
+        .evaluation
+        .as_ref()
+        .and_then(|phase| phase.hardware.as_ref())
+        .is_some_and(|hardware| hardware.unstable)
+    {
+        reasons.push("hardware_unstable".to_string());
+    }
+    reasons
+}
+
+fn fingerprint(record: &JobRecord, runtime_ref: Option<&Value>, environment: &Value) -> Value {
+    let runtime_id = runtime_ref.and_then(Value::as_str).unwrap_or("");
+    let (runtime_id, pinned) = split_runtime_ref(runtime_id);
+    let runtimes = environment
+        .get("runtimes")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let runtime = runtimes
+        .iter()
+        .find(|entry| entry.get("id").and_then(Value::as_str) == Some(runtime_id));
+    let install = runtime
+        .and_then(|entry| entry.get("toolchain"))
+        .and_then(|toolchain| toolchain.get("env_id"))
+        .and_then(Value::as_str)
+        .or_else(|| environment.get("env_id").and_then(Value::as_str));
+    let contexts = environment
+        .get("contexts")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let primary = record
+        .evaluation
+        .as_ref()
+        .and_then(|phase| phase.hardware.as_ref())
+        .and_then(|hardware| hardware.scope.cluster.clone());
+    let context = primary.or_else(|| {
+        request_lane(record).or_else(|| contexts.first().and_then(|entry| {
+            entry.get("id").and_then(Value::as_str).map(str::to_owned)
+        }))
+    });
+
+    json!({
+        "backend": environment.get("backend").cloned().unwrap_or(Value::Null),
+        "board_id": record.board_id,
+        "worker_id": record.worker_id,
+        "instance_id": record.instance_id,
+        "context": context,
+        "kernel": environment.get("host_kernel").cloned().unwrap_or(Value::Null),
+        "runtime": {
+            "id": runtime_id,
+            "version": runtime
+                .and_then(|entry| entry.get("version"))
+                .cloned()
+                .unwrap_or(Value::Null),
+            "status": runtime.and_then(|entry| entry.get("status")).cloned().unwrap_or(Value::Null),
+        },
+        "env_id": install,
+        "harness_sha256": runtime
+            .and_then(|entry| entry.get("toolchain"))
+            .and_then(|toolchain| toolchain.get("harness_sha256"))
+            .cloned()
+            .unwrap_or(Value::Null),
+        "toolchain_fingerprint": environment.get("config_sha256").cloned().unwrap_or(Value::Null),
+        "timing_profile": runtime
+            .and_then(|entry| entry.get("timing_profile"))
+            .cloned()
+            .unwrap_or(Value::Null),
+        "hw_spec": hw_spec(record),
+        "hw_privilege": Value::Null,
+        "hw_roi_gated": false,
+        "execution_backend": Value::Null,
+        "soc": environment.get("targets").cloned().unwrap_or(Value::Null),
+        "isa": environment
+            .get("architecture")
+            .cloned()
+            .unwrap_or(Value::Null),
+        "vlen_bits": Value::Null,
+        "cpufreq_governor": Value::Null,
+        "_runtime_pinned": pinned,
+    })
+}
+
+fn request_lane(record: &JobRecord) -> Option<String> {
+    record
+        .request
+        .attributes
+        .as_ref()
+        .and_then(|attributes| attributes.additional_properties.get("lane"))
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+}
+
+/// `hw/2` 表示分簇 + 明确权限口径 + ROI 门控的新测量语义；
+/// 当前只有分簇与权限口径的雏形，因此如实报 `hw/1.5`。
+fn hw_spec(record: &JobRecord) -> Value {
+    match record.evaluation.as_ref().and_then(|phase| phase.hardware.as_ref()) {
+        Some(_) => json!("hw/1.5"),
+        None => Value::Null,
+    }
+}
+
+fn latency_block(
+    details: &BTreeMap<String, Value>,
+    samples_key: &str,
+    median_key: &str,
+) -> Value {
+    let samples: Vec<f64> = details
+        .get(samples_key)
+        .and_then(Value::as_array)
+        .map(|values| values.iter().filter_map(Value::as_f64).collect())
+        .unwrap_or_default();
+    let median = details.get(median_key).and_then(Value::as_f64);
+    let stats = stats(&samples);
+    json!({
+        "median": median,
+        "min": stats.min,
+        "max": stats.max,
+        "mean": stats.mean,
+        "p95": stats.p95,
+        "cv": stats.cv,
+        "samples": samples,
+    })
+}
+
+fn reference_block(details: &BTreeMap<String, Value>) -> Value {
+    let samples: Vec<f64> = details
+        .get("reference_samples_ms")
+        .and_then(Value::as_array)
+        .map(|values| values.iter().filter_map(Value::as_f64).collect())
+        .unwrap_or_default();
+    if samples.is_empty() {
+        // Pass 1 或 correctness 没有参考计时：整块为 null，而不是 median=0。
+        return Value::Null;
+    }
+    let stats = stats(&samples);
+    json!({
+        "reference": details.get("reference"),
+        "median": stats.median,
+        "samples": samples,
+    })
+}
+
+fn speedup(details: &BTreeMap<String, Value>, reference: &Value) -> Value {
+    let Some(candidate) = details.get("median_ms").and_then(Value::as_f64) else {
+        return Value::Null;
+    };
+    let Some(reference) = reference.get("median").and_then(Value::as_f64) else {
+        return Value::Null;
+    };
+    if candidate <= 0.0 {
+        return Value::Null;
+    }
+    json!(reference / candidate)
+}
+
+struct Stats {
+    min: Option<f64>,
+    max: Option<f64>,
+    mean: Option<f64>,
+    median: Option<f64>,
+    p95: Option<f64>,
+    cv: Option<f64>,
+}
+
+fn stats(samples: &[f64]) -> Stats {
+    if samples.is_empty() {
+        return Stats {
+            min: None,
+            max: None,
+            mean: None,
+            median: None,
+            p95: None,
+            cv: None,
+        };
+    }
+    let mut sorted: Vec<f64> = samples.to_vec();
+    sorted.sort_by(|left, right| left.partial_cmp(right).unwrap_or(std::cmp::Ordering::Equal));
+    let count = sorted.len();
+    let mean = sorted.iter().sum::<f64>() / count as f64;
+    let median = if count % 2 == 0 {
+        (sorted[count / 2 - 1] + sorted[count / 2]) / 2.0
+    } else {
+        sorted[count / 2]
+    };
+    let p95_index = ((count as f64 - 1.0) * 0.95).round() as usize;
+    let variance = sorted.iter().map(|value| (value - mean).powi(2)).sum::<f64>() / count as f64;
+    let stddev = variance.sqrt();
+    Stats {
+        min: Some(sorted[0]),
+        max: Some(sorted[count - 1]),
+        mean: Some(mean),
+        median: Some(median),
+        p95: Some(sorted[p95_index.min(count - 1)]),
+        cv: if mean > 0.0 {
+            Some(stddev / mean)
+        } else {
+            None
+        },
+    }
+}
+
+fn phase_timings(record: &JobRecord, details: &BTreeMap<String, Value>) -> Value {
+    let timings = record.phase_timings_seconds.clone().unwrap_or_default();
+    let bucket = details.get("programs").is_some();
+    let _ = bucket;
+    let pass = details.get("pass_timings_s");
+    json!({
+        "queue_wait": timings.queue_wait.unwrap_or(0.0),
+        "build": timings.compiler.unwrap_or(0.0),
+        "smoke": 0.0,
+        "measure_pure": pass
+            .and_then(|value| value.get("measure_pure"))
+            .and_then(Value::as_f64)
+            .or(timings.evaluator)
+            .unwrap_or(0.0),
+        "observe_log_trace": pass
+            .and_then(|value| value.get("observe"))
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0),
+    })
+}
+
+/// 分簇 `hw_summary`：字段级缺席协议 + 三态稳定性。
+fn hw_summary(
+    hardware: &Option<rvbench_worker_contract::HardwareMetrics>,
+    details: &BTreeMap<String, Value>,
+) -> Value {
+    let Some(hardware) = hardware else {
+        return json!({
+            "captured": false,
+            "primary_cluster": Value::Null,
+            "stability_thresholds": {"warning_cv": WARNING_CV, "unstable_cv": UNSTABLE_CV},
+            "roi_gated": false,
+            "roi_window_ms": Value::Null,
+            "privilege": Value::Null,
+            "degradation_reason": "hardware_not_captured",
+            "by_cluster": {},
+        });
+    };
+    let topology: BTreeMap<String, (String, bool)> = hardware
+        .topology
+        .clusters
+        .iter()
+        .map(|cluster| (cluster.id.clone(), (cpus_text(&cluster.cpus), cluster.sampled)))
+        .collect();
+    let cv_max = hardware.scope.cv_max;
+    let stability = stability_of(cv_max, hardware.unstable);
+
+    let mut by_cluster = serde_json::Map::new();
+    for cluster in &hardware.per_cluster {
+        let (cpus, _sampled) = topology
+            .get(&cluster.cluster)
+            .cloned()
+            .unwrap_or_else(|| (String::new(), false));
+        let entry = json!({
+            "core_arch": cluster.cluster,
+            "cpus": cpus,
+            // 4 核物理簇需要 metal 侧上报；当前只到逻辑簇，如实留空数组。
+            "physical_clusters": [],
+            "stability": stability,
+            "cv_max": cv_max,
+            "metrics": {
+                "ipc": metric(cluster.derived.ipc, "derived_unavailable", Value::Null, Value::Null),
+                "l1d_miss_rate": metric(cluster.derived.l1d_miss_rate, "derived_unavailable", Value::Null, Value::Null),
+                "branch_miss_rate": metric(cluster.derived.branch_miss_rate, "derived_unavailable", Value::Null, Value::Null),
+                "stall_ratio": metric(cluster.derived.stall_ratio, "event_not_supported", Value::Null, Value::Null),
+                "core_busy": metric(cluster.derived.core_busy, "derived_unavailable", Value::Null, Value::Null),
+            },
+        });
+        by_cluster.insert(cluster.cluster.clone(), entry);
+    }
+
+    json!({
+        "captured": true,
+        "primary_cluster": hardware.scope.cluster.clone(),
+        "stability_thresholds": {"warning_cv": WARNING_CV, "unstable_cv": UNSTABLE_CV},
+        // ROI 门控尚未落地（harness 侧 FIFO 未接线）：如实报 false，不冒充 gate 过的数据。
+        "roi_gated": false,
+        "roi_window_ms": hardware.scope.duration_ms,
+        "privilege": Value::Null,
+        "degradation_reason": hardware.reason.as_ref().map(|_| "collector_note"),
+        "by_cluster": by_cluster,
+        "_samples": hardware.scope.samples,
+        "_unstable_flag": hardware.unstable,
+        "_details_present": details.contains_key("hardware"),
+    })
+}
+
+/// wire 的 CPU 列表是整数数组（`topology.clusters[].cpus`），紧凑成 `"8-15"` / `"0,2,4"`。
+fn cpus_text(cpus: &[i64]) -> String {
+    if cpus.is_empty() {
+        return String::new();
+    }
+    let mut sorted = cpus.to_vec();
+    sorted.sort_unstable();
+    sorted.dedup();
+    let mut parts: Vec<String> = Vec::new();
+    let mut start = sorted[0];
+    let mut previous = sorted[0];
+    for value in sorted.iter().copied().skip(1) {
+        if value == previous + 1 {
+            previous = value;
+            continue;
+        }
+        parts.push(if start == previous {
+            start.to_string()
+        } else {
+            format!("{start}-{previous}")
+        });
+        start = value;
+        previous = value;
+    }
+    parts.push(if start == previous {
+        start.to_string()
+    } else {
+        format!("{start}-{previous}")
+    });
+    parts.join(",")
+}
+
+fn stability_of(cv_max: Option<f64>, unstable: bool) -> &'static str {    let Some(cv) = cv_max else {
+        return if unstable { "unstable" } else { "stable" };
+    };
+    if cv > UNSTABLE_CV {
+        "unstable"
+    } else if cv >= WARNING_CV {
+        "warning"
+    } else {
+        "stable"
+    }
+}
+
+fn metric(value: Option<f64>, reason: &str, quirk: Value, note: Value) -> Value {
+    match value {
+        Some(value) => json!({
+            "status": "ok",
+            "value": value,
+            "reason": Value::Null,
+            "quirk": quirk,
+            "semantic_note": note,
+        }),
+        None => json!({
+            "status": "unsupported",
+            "value": Value::Null,
+            "reason": reason,
+            "quirk": quirk,
+            "semantic_note": note,
+        }),
+    }
+}
+
+fn refs(dir: &Path, hardware: &Option<rvbench_worker_contract::HardwareMetrics>, kind: &rvbench_worker_contract::JobKind) -> Value {
+    let stages: Vec<&str> = STAGES
+        .iter()
+        .copied()
+        .filter(|stage| log_files(dir, stage).iter().any(|name| dir.join("logs").join(name).is_file()))
+        .collect();
+    let _ = kind;
+    json!({
+        "report_available": true,
+        "log_stages": stages,
+        "trace_recorded_on_worker": false,
+        "trace_profile": if hardware.is_some() { "pmu" } else { "none" },
+        "compile_manifest_sha256": std::fs::read(dir.join("compile-manifest.json"))
+            .ok()
+            .map(|bytes| rvbench_runtime_interface::sha256_hex(&bytes)),
+    })
+}
+
+fn log_files(dir: &Path, stage: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    for suffix in ["", ".stdout", ".stderr"] {
+        let name = if stage == "build" {
+            "build.log".to_string()
+        } else {
+            format!("{stage}{suffix}.log")
+        };
+        names.push(name);
+    }
+    let _ = dir;
+    names
+}
+
+fn available_logs(dir: &Path) -> Value {
+    let mut entries = Vec::new();
+    for stage in STAGES {
+        for stream in ["stdout", "stderr", "combined"] {
+            let name = if stage == "build" {
+                "build.log".to_string()
+            } else if stream == "combined" {
+                continue;
+            } else {
+                format!("{stage}.{stream}.log")
+            };
+            let path = dir.join("logs").join(&name);
+            if let Ok(metadata) = std::fs::metadata(&path) {
+                entries.push(json!({
+                    "stage": stage,
+                    "stream": if stage == "build" { "combined" } else { stream },
+                    "size_bytes": metadata.len(),
+                    "truncated": metadata.len() as usize >= 256 * 1024,
+                }));
+            }
+        }
+    }
+    Value::Array(entries)
+}
+
+fn report_stage(record: &JobRecord) -> &'static str {
+    if record.compilation.as_ref().is_some_and(phase_failed) {
+        return "build";
+    }
+    if record.state == rvbench_worker_contract::JobState::Done {
+        return "done";
+    }
+    "measure"
+}
+
+fn report_outcome(record: &JobRecord, details: &BTreeMap<String, Value>) -> &'static str {
+    use rvbench_worker_contract::JobState;
+    match &record.state {
+        JobState::Done => {
+            if details.get("correct").and_then(Value::as_bool) == Some(false) {
+                "failed"
+            } else {
+                "passed"
+            }
+        }
+        JobState::Failed => "failed",
+        JobState::Timeout => "timeout",
+        JobState::Canceled => "canceled",
+        _ => "rejected",
+    }
+}
+
+fn summary_line(record: &JobRecord, details: &BTreeMap<String, Value>) -> String {
+    let correct = details.get("correct").and_then(Value::as_bool);
+    let median = details.get("median_ms").and_then(Value::as_f64);
+    let diagnostics = details.get("diagnostics");
+    let mismatch = diagnostics
+        .and_then(|diag| diag.get("mismatch_count"))
+        .and_then(Value::as_i64);
+    let total = diagnostics
+        .and_then(|diag| diag.get("total_elements"))
+        .and_then(Value::as_i64);
+    let max_abs = details.get("max_abs_error").and_then(Value::as_f64);
+
+    match (correct, median) {
+        (Some(false), _) => format!(
+            "Correctness failed on {}/{} elements{}.",
+            mismatch.unwrap_or(-1),
+            total.unwrap_or(-1),
+            max_abs
+                .map(|value| format!("; max_abs_error={value:.3e}"))
+                .unwrap_or_default()
+        ),
+        (_, Some(median)) => format!(
+            "Performance {median:.3} ms ({} samples){}.{}",
+            details
+                .get("samples_ms")
+                .and_then(Value::as_array)
+                .map(Vec::len)
+                .unwrap_or(0),
+            if correct == Some(true) { "; correctness PASS" } else { "" },
+            if correct.is_none() { " (correctness not checked)" } else { "" },
+        ),
+        _ => format!(
+            "Job {} at stage {}.",
+            state_text(record),
+            report_stage(record)
+        ),
+    }
+}
+
+fn report_error(record: &JobRecord, details: &BTreeMap<String, Value>) -> Value {
+    let failure = record
+        .evaluation
+        .as_ref()
+        .and_then(|phase| phase.details.additional_properties.get("failure"))
+        .or_else(|| {
+            record
+                .compilation
+                .as_ref()
+                .and_then(|phase| phase.details.additional_properties.get("failure"))
+        });
+    let message = record
+        .error
+        .clone()
+        .or_else(|| {
+            failure
+                .and_then(|value| value.get("message"))
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        })
+        .unwrap_or_default();
+    if message.is_empty() && failure.is_none() {
+        return Value::Null;
+    }
+    let code = failure
+        .and_then(|value| value.get("kind"))
+        .and_then(Value::as_str)
+        .unwrap_or("internal")
+        .to_string();
+    let code = match code.as_str() {
+        "run-failed" => "runtime_exception",
+        "measurement-invalid" => "measurement_mismatch",
+        "build-failed" => "compile_error",
+        "static-check-failed" => "static_check_failed",
+        other => other,
+    };
+    let (eventual_code, hint) = if details.get("correct").and_then(Value::as_bool) == Some(false) {
+        (
+            "correctness_mismatch",
+            Some("Compare worst_samples[].index against your tiling/mask; the first mismatching coordinate is usually the edge tile."),
+        )
+    } else {
+        (code, None)
+    };
+    let retryable = matches!(eventual_code, "timeout" | "oom");
+    json!({
+        "code": eventual_code,
+        "retryable": retryable,
+        "message": if message.is_empty() { "job failed without a message".to_string() } else { message },
+        "location": Value::Null,
+        "hint": hint,
+    })
+}
+
+fn report_compilation(compilation: &BTreeMap<String, Value>, details: &BTreeMap<String, Value>) -> Value {
+    let environment = compilation.get("environment");
+    let compiler = environment
+        .and_then(|env| env.get("cc_version"))
+        .and_then(Value::as_str)
+        .unwrap_or("unknown");
+    let deferred = environment
+        .and_then(|env| env.get("runtimes"))
+        .and_then(Value::as_array)
+        .map(|runtimes| {
+            runtimes.iter().any(|entry| {
+                entry
+                    .get("toolchain")
+                    .and_then(|toolchain| toolchain.get("deferred_compilation"))
+                    .and_then(Value::as_str)
+                    == Some("true")
+            })
+        })
+        .unwrap_or(false);
+    json!({
+        "deferred": deferred,
+        "compiler": compiler,
+        "flags": compilation.get("flags").cloned().unwrap_or_else(|| json!([])),
+        "build_ms": compilation
+            .get("build_ms")
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0),
+        "jit_compile_ms": details
+            .get("diagnostics")
+            .and_then(|diag| diag.get("runtime_breakdown_ms"))
+            .and_then(|breakdown| breakdown.get("jit_compile_ms"))
+            .cloned()
+            .unwrap_or(Value::Null),
+        "jit_cache_hit": Value::Null,
+        "warnings_count": compilation
+            .get("warnings_count")
+            .cloned()
+            .unwrap_or(Value::Null),
+        "top_diagnostics": compilation
+            .get("top_diagnostics")
+            .cloned()
+            .unwrap_or_else(|| json!([])),
+        "optimization_hints": compilation
+            .get("optimization_hints")
+            .cloned()
+            .unwrap_or_else(|| json!([])),
+    })
+}
+
+fn report_correctness(details: &BTreeMap<String, Value>) -> Value {
+    let correct = details.get("correct").and_then(Value::as_bool);
+    if correct.is_none() {
+        return Value::Null;
+    }
+    let diagnostics = details.get("diagnostics").cloned().unwrap_or(Value::Null);
+    json!({
+        "checked": diagnostics != Value::Null || correct.is_some(),
+        "passed": correct,
+        "atol": details.get("atol"),
+        "rtol": details.get("rtol"),
+        "total_elements": diagnostics.get("total_elements"),
+        "mismatch_count": diagnostics.get("mismatch_count"),
+        "mismatch_ratio": diagnostics.get("mismatch_ratio"),
+        "nan_count": diagnostics.get("nan_count"),
+        "inf_count": diagnostics.get("inf_count"),
+        "max_abs_error": details
+            .get("max_abs_error")
+            .cloned()
+            .or_else(|| diagnostics.get("max_abs_error").cloned()),
+        "max_rel_error": diagnostics.get("max_rel_error"),
+        "worst_samples": diagnostics
+            .get("worst_samples")
+            .cloned()
+            .unwrap_or_else(|| json!([])),
+    })
+}
+
+fn report_performance(
+    details: &BTreeMap<String, Value>,
+    metrics: &Value,
+    hw: &Value,
+) -> Value {
+    let median = details.get("median_ms").and_then(Value::as_f64);
+    if median.is_none() && details.get("correct").and_then(Value::as_bool).is_none() {
+        return Value::Null;
+    }
+    let candidate = metrics.get("candidate_ms").cloned().unwrap_or(Value::Null);
+    let reference = metrics.get("reference_ms").cloned().unwrap_or(Value::Null);
+    let cv = candidate.get("cv").and_then(Value::as_f64);
+    let stability = stability_of(cv, false);
+    let breakdown = details
+        .get("diagnostics")
+        .and_then(|diag| diag.get("runtime_breakdown_ms"))
+        .cloned();
+    json!({
+        "measured": median.is_some(),
+        "candidate_ms": {
+            "min": candidate.get("min"),
+            "median": candidate.get("median"),
+            "p95": candidate.get("p95"),
+            "max": candidate.get("max"),
+            "mean": candidate.get("mean"),
+            "cv": candidate.get("cv"),
+        },
+        "reference_ms": reference.get("median").map(|median| json!({
+            "reference": reference.get("reference"),
+            "median": median,
+        })),
+        "speedup": metrics.get("speedup").cloned().unwrap_or(Value::Null),
+        "stability": stability,
+        "stability_thresholds": {"warning_cv": WARNING_CV, "unstable_cv": UNSTABLE_CV},
+        "runtime_breakdown_ms": breakdown,
+        "bottleneck_hints": bottleneck_hints(hw),
+        "trace_included": false,
+    })
+}
+
+/// 只基于已校验的分簇 `hw_summary` 生成 0–3 条提示。
+///
+/// 红线：`status != "ok"` 或带 `quirk` 的指标**不得**触发告警（防止把 K3 的已知
+/// 语义反转/非标准口径当成瓶颈）。
+fn bottleneck_hints(hw: &Value) -> Value {
+    let mut hints: Vec<Value> = Vec::new();
+    let Some(clusters) = hw.get("by_cluster").and_then(Value::as_object) else {
+        return json!([]);
+    };
+    for (cluster, entry) in clusters {
+        if entry.get("stability").and_then(Value::as_str) == Some("unstable") {
+            continue;
+        }
+        let Some(metrics) = entry.get("metrics").and_then(Value::as_object) else {
+            continue;
+        };
+        let get = |name: &str| -> Option<f64> {
+            let metric = metrics.get(name)?;
+            if metric.get("status").and_then(Value::as_str) != Some("ok") {
+                return None;
+            }
+            if metric.get("quirk").map(Value::is_string).unwrap_or(false) {
+                return None;
+            }
+            metric.get("value").and_then(Value::as_f64)
+        };
+        if let (Some(ipc), Some(miss)) = (get("ipc"), get("l1d_miss_rate"))
+            && miss >= 0.10
+            && ipc < 1.0
+        {
+            hints.push(json!({
+                "severity": "warning",
+                "source": "hw_summary",
+                "cluster": cluster,
+                "message": format!(
+                    "[{cluster}] L1D load miss rate is {:.1}% (IPC={ipc:.2}); memory-bound pattern — consider tiling or stride alignment.",
+                    miss * 100.0
+                ),
+            }));
+        }
+        if let Some(ipc) = get("ipc")
+            && ipc < 0.5
+            && hints.len() < 3
+        {
+            hints.push(json!({
+                "severity": "info",
+                "source": "hw_summary",
+                "cluster": cluster,
+                "message": format!("[{cluster}] IPC={ipc:.2}: 单周期产出偏低，先确认绑核与 lane 是否与预期一致。"),
+            }));
+        }
+        if hints.len() >= 3 {
+            break;
+        }
+    }
+    Value::Array(hints)
+}

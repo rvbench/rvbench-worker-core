@@ -30,6 +30,7 @@ use tokio::net::TcpListener;
 pub mod config;
 pub mod control;
 pub mod executor;
+pub mod feedback;
 pub mod flags;
 pub mod http;
 pub mod pipeline;

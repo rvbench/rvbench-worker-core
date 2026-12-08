@@ -397,6 +397,16 @@ pub fn validate_result(
         ));
     }
     // 7) samples：performance 必填且长度 == repetitions；correctness/func 可省。
+    //
+    // Pass 1 例外（与 runtime-core 的 `result_skipped` 同口径）：harness 在
+    // `RVBENCH_SKIP_REFERENCE=1` 下不跑 reference，必须显式声明
+    // `reference_skipped: true`，此时 reference_samples_ms 允许缺省。
+    // 这不是"校验通过"，而是"本次没校验"——由 Pass 2 补上。
+    let reference_skipped = result
+        .extra
+        .get("reference_skipped")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
     match expect.kind {
         JobKind::Performance => {
             let samples = result.samples_ms.as_ref().ok_or_else(|| {
@@ -406,15 +416,24 @@ pub fn validate_result(
                 )
             })?;
             validate_samples("samples_ms", samples, expect.repetitions)?;
-            let reference = result.reference_samples_ms.as_ref().ok_or_else(|| {
-                measurement_invalid(
-                    "reference-samples-required",
-                    serde_json::json!({"kind": "performance"}),
-                )
-            })?;
-            // 两侧都先按 repetitions 校验长度，因此长度相等由上面的 checks 保证
-            // （与 runtime-core F-4 同口径：不再保留不可达的二次长度分支）。
-            validate_samples("reference_samples_ms", reference, expect.repetitions)?;
+            if reference_skipped {
+                if result.reference_samples_ms.is_some() {
+                    return Err(measurement_invalid(
+                        "reference-samples-with-skip",
+                        serde_json::json!({"kind": "performance"}),
+                    ));
+                }
+            } else {
+                let reference = result.reference_samples_ms.as_ref().ok_or_else(|| {
+                    measurement_invalid(
+                        "reference-samples-required",
+                        serde_json::json!({"kind": "performance"}),
+                    )
+                })?;
+                // 两侧都先按 repetitions 校验长度，因此长度相等由上面的 checks 保证
+                // （与 runtime-core F-4 同口径：不再保留不可达的二次长度分支）。
+                validate_samples("reference_samples_ms", reference, expect.repetitions)?;
+            }
         }
         JobKind::Correctness | JobKind::Func => {
             if let Some(samples) = &result.samples_ms {

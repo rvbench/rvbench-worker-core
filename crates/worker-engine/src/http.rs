@@ -50,6 +50,10 @@ pub fn router(worker: Arc<Executor>) -> Router {
         .route("/capabilities", get(capabilities))
         .route("/jobs", post(submit).get(list))
         .route("/jobs/{id}", get(job).delete(cancel))
+        // 四级反馈的本地只读投影（L1/L2/L3）。L4 `trace/` 刻意没有路由。
+        .route("/jobs/{id}/result", get(job_result))
+        .route("/jobs/{id}/report", get(job_report))
+        .route("/jobs/{id}/logs", get(job_logs))
         .route("/attempts/{id}", get(attempt))
         .route("/metrics", get(metrics))
         .route("/observability/summary", get(summary))
@@ -505,6 +509,158 @@ async fn attempt(
     Path(id): Path<String>,
 ) -> Result<Json<JobRecord>, ApiError> {
     Ok(Json(worker.attempt(&id).await?))
+}
+
+// ---------------------------------------------------------------------------
+// L1 result / L2 report / L3 stage logs（worker 直连只读投影）
+// ---------------------------------------------------------------------------
+//
+// 这三个端点只在 worker 本地读 `jobs/<job_id>/` 下的产物：
+// - `result.json` / `report.json` 由 engine 在终态时写（feedback 模块）；
+// - `logs/<stage>.<stream>.log` 分阶段落盘，永不互相覆盖。
+//
+// 红线：没有 `/trace` 路由。L4 剖析包只留在磁盘上。
+
+/// `<data_dir>/jobs/<job_id>/`。job_id 来自路径，因此先做严格校验，避免 `..` 逃逸。
+fn job_dir(worker: &Executor, job_id: &str) -> Result<PathBuf, ApiError> {
+    let safe = !job_id.is_empty()
+        && job_id.len() <= 64
+        && job_id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-');
+    if !safe {
+        return Err(ApiError::bad("job_id must be [A-Za-z0-9-]{1,64}"));
+    }
+    Ok(worker.data_dir().join("jobs").join(job_id))
+}
+
+fn read_artifact(dir: &StdPath, name: &str) -> Result<Value, ApiError> {
+    let path = dir.join(name);
+    let bytes = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Err(ApiError(
+                StatusCode::NOT_FOUND,
+                format!("{} is not present for this job", path.display()),
+            ));
+        }
+        Err(error) => {
+            return Err(ApiError(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("{}: {error}", path.display()),
+            ));
+        }
+    };
+    serde_json::from_slice(&bytes).map_err(|error| {
+        ApiError(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("{} is not JSON: {error}", path.display()),
+        )
+    })
+}
+
+async fn job_result(
+    State(worker): State<Arc<Executor>>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    // 先确认作业存在（未知 id 与"还没到终态"要能区分）。
+    let record = worker.record(&id).await?;
+    if !terminal(&record.state) {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            format!(
+                "job {id} is {}; result.json appears at a terminal state",
+                state_text(&record.state)
+            ),
+        ));
+    }
+    Ok(Json(read_artifact(&job_dir(&worker, &id)?, "result.json")?))
+}
+
+async fn job_report(
+    State(worker): State<Arc<Executor>>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let record = worker.record(&id).await?;
+    if !terminal(&record.state) {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            format!(
+                "job {id} is {}; report.json appears at a terminal state",
+                state_text(&record.state)
+            ),
+        ));
+    }
+    Ok(Json(read_artifact(&job_dir(&worker, &id)?, "report.json")?))
+}
+
+#[derive(Deserialize, Default)]
+struct LogsQuery {
+    stage: Option<String>,
+    stream: Option<String>,
+    offset: Option<usize>,
+    limit: Option<usize>,
+}
+
+async fn job_logs(
+    State(worker): State<Arc<Executor>>,
+    Path(id): Path<String>,
+    Query(query): Query<LogsQuery>,
+) -> Result<Json<Value>, ApiError> {
+    let dir = job_dir(&worker, &id)?.join("logs");
+    let stage = query.stage.unwrap_or_else(|| "build".to_string());
+    let stream = query.stream.unwrap_or_else(|| "combined".to_string());
+    let name = if stage == "build" {
+        "build.log".to_string()
+    } else {
+        format!("{stage}.{stream}.log")
+    };
+    let legal_stage = matches!(stage.as_str(), "build" | "smoke" | "measure" | "observe");
+    let legal_stream = matches!(stream.as_str(), "stdout" | "stderr" | "combined");
+    if !legal_stage || !legal_stream {
+        return Err(ApiError::bad(
+            "stage ∈ {build,smoke,measure,observe}; stream ∈ {stdout,stderr,combined}",
+        ));
+    }
+    let path = dir.join(&name);
+    let bytes = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Err(ApiError(
+                StatusCode::NOT_FOUND,
+                format!("{} is not present for this job", path.display()),
+            ));
+        }
+        Err(error) => {
+            return Err(ApiError(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("{}: {error}", path.display()),
+            ));
+        }
+    };
+    let offset = query.offset.unwrap_or(0).min(bytes.len());
+    let limit = query.limit.unwrap_or(16 * 1024).clamp(1, 256 * 1024);
+    let end = (offset + limit).min(bytes.len());
+    let slice = &bytes[offset..end];
+    let content = String::from_utf8_lossy(slice).to_string();
+    Ok(Json(json!({
+        "job_id": id,
+        "stage": stage,
+        "stream": stream,
+        "offset": offset,
+        "limit": limit,
+        "size_bytes": bytes.len(),
+        "truncated": end < bytes.len(),
+        "next_offset": if end < bytes.len() { Some(end) } else { None },
+        "content": content,
+    })))
+}
+
+fn state_text(state: &rvbench_worker_contract::JobState) -> String {
+    serde_json::to_value(state)
+        .ok()
+        .and_then(|value| value.as_str().map(str::to_owned))
+        .unwrap_or_else(|| "unknown".to_string())
 }
 
 async fn metrics(State(worker): State<Arc<Executor>>) -> impl IntoResponse {
