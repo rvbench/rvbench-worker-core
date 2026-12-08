@@ -106,7 +106,14 @@ pub fn build_result(record: &JobRecord, dir: &Path, environment: &Value) -> Valu
             "reference_ms": reference_ms,
             "speedup": speedup(&details, &reference_ms),
             "phase_timings_s": phase_timings(record, &details),
-            "hw_summary": hw_summary(&hardware, &details.get("hw_insufficient").cloned().unwrap_or(Value::Null)),
+            "hw_summary": hw_summary(
+                &hardware,
+                &details.get("hw_insufficient").cloned().unwrap_or(Value::Null),
+                &details
+                    .get("hw_physical_clusters")
+                    .cloned()
+                    .unwrap_or(Value::Null),
+            ),
         },
         "refs": refs(dir),
         "timestamps": {
@@ -450,10 +457,11 @@ fn phase_timings(record: &JobRecord, details: &BTreeMap<String, Value>) -> Value
     })
 }
 
-/// 分簇 `hw_summary`：字段级缺席协议 + 三态稳定性。
+/// 分簇 `hw_summary`：字段级缺席协议 + 三态稳定性 + 逻辑簇内的物理分块。
 fn hw_summary(
     hardware: &Option<rvbench_worker_contract::HardwareMetrics>,
     insufficient: &Value,
+    physical: &Value,
 ) -> Value {
     let Some(hardware) = hardware else {
         return json!({
@@ -485,8 +493,11 @@ fn hw_summary(
         let entry = json!({
             "core_arch": cluster.cluster,
             "cpus": cpus,
-            // 4 核物理簇需要 metal 侧上报；当前只到逻辑簇，如实留空数组。
-            "physical_clusters": [],
+            // 厂家声明的物理分块（K3：每 4 核一个）。没声明就留空数组，不猜。
+            "physical_clusters": physical
+                .get(&cluster.cluster)
+                .cloned()
+                .unwrap_or_else(|| json!([])),
             "stability": stability,
             "cv_max": cv_max,
             "metrics": {

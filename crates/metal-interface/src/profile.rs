@@ -30,6 +30,19 @@ pub struct Cluster {
     pub id: String,
     pub kind: ClusterKind,
     pub cpus: Vec<i64>,
+    /// 逻辑簇内部的物理簇（每 `size` 核一个），如 K3 的 `X100-0: 0-3`。
+    ///
+    /// 只描述"核怎么分块"，不改变采集口径：计数器仍按逻辑簇上报，
+    /// 物理簇只是让 L1/UI 能把一个逻辑簇按物理分组展示。空表示厂家没声明
+    /// （未知时不要猜，猜错会让跨板比较悄悄错位）。
+    pub physical_clusters: Vec<PhysicalCluster>,
+}
+
+/// 逻辑簇内的一个物理簇：`id` 是 `parent-<序号>`，`cpus` 是它占的核。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PhysicalCluster {
+    pub id: String,
+    pub cpus: Vec<i64>,
 }
 
 /// 簇的调度角色。metal 自己的小枚举，**不直接用** wire 的
@@ -48,7 +61,29 @@ impl Cluster {
             id: id.into(),
             kind,
             cpus,
+            physical_clusters: Vec::new(),
         }
+    }
+
+    /// 声明逻辑簇内部的物理分块：`size` 核一个，按 `cpus` 现有顺序切。
+    ///
+    /// id 形如 `<逻辑簇 id>-<序号>`（K3：`X100-0` / `X100-1` / `A100-0` / `A100-1`）。
+    /// `size <= 0` 或 `cpus` 不能整除时不切（返回原样），宁可留空也不猜一个错位的分块。
+    pub fn with_physical_clusters(mut self, size: i64) -> Self {
+        if size <= 0 || self.cpus.is_empty() || self.cpus.len() as i64 % size != 0 {
+            return self;
+        }
+        let parent = self.id.clone();
+        self.physical_clusters = self
+            .cpus
+            .chunks(size as usize)
+            .enumerate()
+            .map(|(index, chunk)| PhysicalCluster {
+                id: format!("{parent}-{index}"),
+                cpus: chunk.to_vec(),
+            })
+            .collect();
+        self
     }
 
     /// taskset -c 的写法，连续区间压缩成 0-7。
@@ -151,13 +186,21 @@ impl TopologySet {
     }
 
     /// 双簇构造器（K3：X100 performance + A100 efficiency，各 8 核）。
+    ///
+    /// `physical_cores_per_cluster` 是每个物理簇的核数（K3 是 4）；
+    /// 传 `None` 表示厂家不声明物理分块，L1 的 `physical_clusters` 会留空数组。
     pub fn dual_cluster(
         first: (&'static str, ClusterKind, i64),
         second: (&'static str, ClusterKind, i64),
         cpu: CpuFacts,
+        physical_cores_per_cluster: Option<i64>,
     ) -> Self {
-        let a = Cluster::new(first.0, first.1, (0..first.2).collect());
-        let b = Cluster::new(second.0, second.1, (first.2..first.2 + second.2).collect());
+        let mut a = Cluster::new(first.0, first.1, (0..first.2).collect());
+        let mut b = Cluster::new(second.0, second.1, (first.2..first.2 + second.2).collect());
+        if let Some(size) = physical_cores_per_cluster {
+            a = a.with_physical_clusters(size);
+            b = b.with_physical_clusters(size);
+        }
         let total = first.2 + second.2;
         Self::new(vec![a, b], total, cpu)
     }
@@ -652,6 +695,7 @@ mod tests {
                 isa: Some("rv64gcv".to_string()),
                 vlen_bits: Some(256),
             },
+            Some(4),
         );
         BoardProfile {
             identity: &K3,

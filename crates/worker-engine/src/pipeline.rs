@@ -1193,7 +1193,7 @@ impl Pipeline {
         };
         match self.metal.capture(&invocation, budget) {
             Ok(capture) => {
-                let (metrics, insufficient) = self.project_capture(&capture);
+                let (metrics, insufficient, physical) = self.project_capture(&capture);
                 if let Ok(value) = serde_json::to_value(&metrics) {
                     phase
                         .details
@@ -1206,6 +1206,13 @@ impl Pipeline {
                         .details
                         .additional_properties
                         .insert("hw_insufficient".into(), insufficient);
+                }
+                // 逻辑簇内的物理分块（K3 4×4）：同样走侧信道。
+                if !physical.is_null() {
+                    phase
+                        .details
+                        .additional_properties
+                        .insert("hw_physical_clusters".into(), physical);
                 }
                 phase.hardware = Some(metrics);
             }
@@ -1264,13 +1271,14 @@ impl Pipeline {
         }
     }
 
-    /// metal 的 wire-free 采集结果 → wire 的 `HardwareMetrics`。
+    /// metal 的 wire-free 采集结果 → wire 的 `HardwareMetrics` + 侧信道。
     ///
-    /// 返回值第二项是"派生值缺席且原因是读数不足"的侧信道：
-    /// `{ "<cluster>": { "<metric>": "<reason>" } }`，没有时为 `Value::Null`。
-    /// wire 1.5.0 的 `HwDerived` 带不了原因，所以它走 `PhaseResult.details`
-    /// 的自由字段（`additionalProperties: true`），由 L1 组装时读走。
-    fn project_capture(&self, capture: &Capture) -> (HardwareMetrics, Value) {
+    /// wire 1.5.0 的 `HwTopologyClustersItem` 与 `HwDerived` 都带不了这两类事实，
+    /// 所以它们走 `PhaseResult.details` 的自由字段（`additionalProperties: true`），
+    /// 由 L1 组装时读走：
+    /// - `hw_insufficient`：`{ "<cluster>": { "<metric>": "<reason>" } }`；
+    /// - `hw_physical_clusters`：`{ "<cluster>": [{ "id", "cpus" }] }`。
+    fn project_capture(&self, capture: &Capture) -> (HardwareMetrics, Value, Value) {
         let profile = self.metal.profile();
         let facts = self.metal.facts();
         let mut hw_insufficient = Value::Null;
@@ -1344,6 +1352,31 @@ impl Pipeline {
         if !insufficient.is_empty() {
             hw_insufficient = Value::Object(insufficient);
         }
+        // 逻辑簇内的物理分块（K3：每 4 核一个）。厂家没声明就留空，不猜。
+        let mut physical: serde_json::Map<String, Value> = serde_json::Map::new();
+        for cluster in &profile.topology.clusters {
+            if cluster.physical_clusters.is_empty() {
+                continue;
+            }
+            physical.insert(
+                cluster.id.clone(),
+                json!(
+                    cluster
+                        .physical_clusters
+                        .iter()
+                        .map(|entry| json!({
+                            "id": entry.id,
+                            "cpus": cpus_range(&entry.cpus),
+                        }))
+                        .collect::<Vec<_>>()
+                ),
+            );
+        }
+        let hw_physical = if physical.is_empty() {
+            Value::Null
+        } else {
+            Value::Object(physical)
+        };
         let metrics = HardwareMetrics {
             counters,
             derived: project_derived(&capture.derived),
@@ -1361,8 +1394,40 @@ impl Pipeline {
             topology,
             unstable: capture.unstable,
         };
-        (metrics, hw_insufficient)
+        (metrics, hw_insufficient, hw_physical)
     }
+}
+
+/// 物理簇的 CPU 列表压成 `8-11` / `0,2,4` 形式（L1 的 `physical_clusters[].cpus` 是字符串）。
+fn cpus_range(cpus: &[i64]) -> String {
+    if cpus.is_empty() {
+        return String::new();
+    }
+    let mut sorted = cpus.to_vec();
+    sorted.sort_unstable();
+    sorted.dedup();
+    let mut parts: Vec<String> = Vec::new();
+    let mut start = sorted[0];
+    let mut previous = sorted[0];
+    for value in sorted.iter().copied().skip(1) {
+        if value == previous + 1 {
+            previous = value;
+            continue;
+        }
+        parts.push(if start == previous {
+            start.to_string()
+        } else {
+            format!("{start}-{previous}")
+        });
+        start = value;
+        previous = value;
+    }
+    parts.push(if start == previous {
+        start.to_string()
+    } else {
+        format!("{start}-{previous}")
+    });
+    parts.join(",")
 }
 
 fn internal_build_failure(message: String) -> JobFailure {
