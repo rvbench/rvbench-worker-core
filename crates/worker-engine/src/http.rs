@@ -355,14 +355,11 @@ async fn flags_list(
     State(worker): State<Arc<Executor>>,
     Extension(state): Extension<FlagState>,
 ) -> Result<Json<Value>, FlagApiError> {
-    let registration = worker
-        .registration()
-        .await
-        .map_err(|error| FlagApiError::internal(error.1))?;
+    let identity = worker.identity();
     let flags = state.lock()?;
     Ok(Json(json!({
-        "worker_id": registration.worker_id,
-        "instance_id": registration.instance_id,
+        "worker_id": identity.worker_id,
+        "instance_id": identity.instance_id,
         "flags": flags.all().iter().map(|flag| flag.to_json()).collect::<Vec<_>>(),
     })))
 }

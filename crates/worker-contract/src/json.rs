@@ -153,7 +153,10 @@ pub fn canonical_json(value: &Value) -> String {
         Value::Number(v) => {
             let text = v.to_string();
             if text.contains(['.', 'e', 'E']) {
-                python_float(v.as_f64().expect("finite JSON float"))
+                match v.as_f64() {
+                    Some(n) if n.is_finite() => python_float(n),
+                    _ => text,
+                }
             } else {
                 text
             }

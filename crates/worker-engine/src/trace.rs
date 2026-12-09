@@ -56,7 +56,7 @@ pub fn write_trace(
         return false;
     }
 
-    let pmu_raw = pmu_raw(hardware, capture);
+    let pmu_raw = pmu_raw(job_id, hardware, capture);
     let telemetry = board_telemetry(capture);
     let mut files: Vec<Value> = Vec::new();
     let mut degradation: Option<String> = capture.roi_degradation.clone();
@@ -118,6 +118,9 @@ pub fn write_trace(
         }),
         "files": files,
     });
+    if manifest["files"].as_array().is_none_or(Vec::is_empty) {
+        return false;
+    }
     if let Ok(bytes) = serde_json::to_vec_pretty(&manifest) {
         let _ = std::fs::write(trace_dir.join("trace-manifest.json"), bytes);
     }
@@ -128,19 +131,26 @@ pub fn write_trace(
 ///
 /// `pcnt_running` 是"这一轮计数有没有被多路复用"的证据：低于 100% 说明
 /// 硬件计数器不够用、perf 做了外推，那种数值不能当精确读数用。
-fn pmu_raw(hardware: &HardwareMetrics, capture: &Capture) -> Value {
+fn pmu_raw(job_id: &str, hardware: &HardwareMetrics, capture: &Capture) -> Value {
     let counters: Vec<Value> = hardware
         .counters
         .iter()
         .map(|counter| {
+            let ok = counter.supported && counter.value.is_some();
             json!({
                 "name": counter.name,
                 "event": counter.event,
                 "selector": counter.selector,
                 "cluster": counter.cluster,
                 "unit": counter.unit,
-                "status": if counter.supported { "ok" } else { "unsupported" },
-                "value": if counter.supported { counter.value } else { None },
+                "status": if ok {
+                    "ok"
+                } else if counter.supported {
+                    "unavailable"
+                } else {
+                    "unsupported"
+                },
+                "value": if ok { counter.value } else { None },
                 "reason": counter.reason,
                 "pcnt_running": pcnt_running(capture),
             })
@@ -164,7 +174,8 @@ fn pmu_raw(hardware: &HardwareMetrics, capture: &Capture) -> Value {
         .collect();
     json!({
         "schema_version": TRACE_SCHEMA,
-        "job_id": hardware.platform,
+        "job_id": job_id,
+        "platform": hardware.platform,
         "counters": counters,
         "per_cluster": per_cluster,
         "scope": {

@@ -269,8 +269,28 @@ pub fn validate_manifest(
             }),
         ));
     }
-    let sdk_abi = manifest.get("sdk_abi").and_then(Value::as_u64);
-    if sdk_abi.map(|abi| abi as u32) != program.install.sdk_abi {
+    let sdk_abi = match manifest.get("sdk_abi") {
+        None | Some(Value::Null) => None,
+        Some(other) => {
+            let parsed = other
+                .as_u64()
+                .and_then(|v| u32::try_from(v).ok())
+                .filter(|&v| v >= 1);
+            match parsed {
+                Some(v) => Some(v),
+                None => {
+                    return Err(protocol_mismatch(
+                        "sdk-abi",
+                        serde_json::json!({
+                            "expected": program.install.sdk_abi,
+                            "got": other,
+                        }),
+                    ));
+                }
+            }
+        }
+    };
+    if sdk_abi != program.install.sdk_abi {
         return Err(protocol_mismatch(
             "sdk-abi",
             serde_json::json!({

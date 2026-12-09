@@ -11,7 +11,9 @@
     not_collected: "未开启采集",
     roi_gate_not_triggered: "ROI 门控未触发",
     unavailable: "当前不可采集",
-    unsupported: "硬件不支持"
+    unsupported: "硬件不支持",
+    insufficient: "数据不足",
+    denominator_zero: "分母为 0"
   };
 
   function fin(v){ return typeof v === "number" && isFinite(v); }
@@ -46,12 +48,12 @@
       const raw = metrics[k];
       const obj = (raw && typeof raw === "object")
         ? raw
-        : { status: fin(raw) ? "ok" : "unavailable", value: fin(raw) ? raw : null, reason: null, quirk: null, semantic_note: null };
+        : { status: fin(raw) ? "ok" : "unavailable", value: fin(raw) ? raw : null, reason: null, semantic_note: null };
       const stField = obj.status || (obj.supported === false ? "unsupported" : (fin(obj.value) ? "ok" : "unavailable"));
       const ok = stField === "ok" && fin(obj.value);
-      const quirkHtml = obj.quirk
-        ? ' <span class="vw-quirk" title="' + esc((obj.semantic_note || obj.quirk) + " [" + obj.quirk + "]") + '">⚠ ' + esc(obj.quirk) + "</span>"
-        : (obj.semantic_note ? ' <span class="vw-quirk" title="' + esc(obj.semantic_note) + '">ℹ</span>' : "");
+      const quirkHtml = obj.semantic_note
+        ? ' <span class="vw-quirk" title="' + esc(obj.semantic_note) + '">ℹ</span>'
+        : "";
       const valHtml = ok
         ? "<b>" + esc(fmtMetric(k, obj.value)) + "</b>"
         : '<span class="muted" title="' + esc(obj.reason || stField) + '">' + esc(stField) + (obj.reason ? " (" + esc(REASON_TEXT[obj.reason] || obj.reason) + ")" : "") + "</span>";

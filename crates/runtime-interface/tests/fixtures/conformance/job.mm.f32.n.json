@@ -1,0 +1,13 @@
+{
+  "op": "mm",
+  "kind": "performance",
+  "dtype": "float32",
+  "shape": [15, 160, 1024],
+  "warmup": 1,
+  "repetitions": 3,
+  "seed": 20261017,
+  "source": "extern \"C\" float candidate(const float* a, const float* b, float* out, long n) {\n  /* mm: rank-3 [M,K,N] case matrix（A=[M,K]、B=[K,N]、C=[M,N]；wire shape 本就允许 1–6 维，只改 op 契约；参考实现由 runtime harness 提供） */\n  const long m = 15;\n  const long k = 160;\n  const long cols = 1024;\n  for (long i = 0; i < m; ++i) {\n    for (long j = 0; j < cols; ++j) {\n      float acc = 0.0f;\n      for (long p = 0; p < k; ++p) acc += a[i * k + p] * b[p * cols + j];\n      out[i * cols + j] = acc;\n    }\n  }\n  return out[0];\n}\n",
+  "entry": "candidate",
+  "timeout_secs": 600,
+  "backend": "spacemit-k3"
+}

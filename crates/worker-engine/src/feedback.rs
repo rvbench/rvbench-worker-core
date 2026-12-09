@@ -80,8 +80,7 @@ pub fn build_result(record: &JobRecord, dir: &Path, environment: &Value) -> Valu
             "failure_stage": failure_stage(record),
             "failure_code": failure_code(record),
             "formal": true,
-            "leaderboard_eligible": record.state == rvbench_worker_contract::JobState::Done
-                && details.get("correct").and_then(Value::as_bool) != Some(false),
+            "leaderboard_eligible": ineligible_reasons(record, &details).is_empty(),
             "ineligible_reasons": ineligible_reasons(record, &details),
         },
         "replay_spec": {
@@ -301,7 +300,7 @@ fn fingerprint(record: &JobRecord, runtime_ref: Option<&Value>, environment: &Va
     });
 
     json!({
-        "backend": environment.get("backend").cloned().unwrap_or(Value::Null),
+        "backend": record.request.backend.as_str(),
         "board_id": record.board_id,
         "worker_id": record.worker_id,
         "instance_id": record.instance_id,
@@ -313,7 +312,15 @@ fn fingerprint(record: &JobRecord, runtime_ref: Option<&Value>, environment: &Va
                 .and_then(|entry| entry.get("version"))
                 .cloned()
                 .unwrap_or(Value::Null),
-            "status": runtime.and_then(|entry| entry.get("status")).cloned().unwrap_or(Value::Null),
+            "status": runtime
+                .and_then(|entry| {
+                    entry
+                        .get("toolchain")
+                        .and_then(|tc| tc.get("status"))
+                        .or_else(|| entry.get("status"))
+                })
+                .cloned()
+                .unwrap_or(Value::Null),
         },
         "env_id": install,
         "harness_sha256": runtime
@@ -724,12 +731,17 @@ fn refs(dir: &Path) -> Value {
             dir.join("logs").join(name).is_file()
         })
         .collect();
-    // L4 剖析包（trace/）尚未接线：`trace_profile` 如实报 none，不冒充 pmu。
+    let trace_manifest_path = dir.join("trace").join("trace-manifest.json");
+    let trace_profile = std::fs::read(&trace_manifest_path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .and_then(|v| v.get("profile").and_then(Value::as_str).map(str::to_owned));
+    let trace_recorded = trace_profile.as_deref().is_some_and(|p| p != "none");
     json!({
         "report_available": true,
         "log_stages": stages,
-        "trace_recorded_on_worker": false,
-        "trace_profile": "none",
+        "trace_recorded_on_worker": trace_recorded,
+        "trace_profile": trace_profile.unwrap_or_else(|| "none".to_string()),
         "compile_manifest_sha256": std::fs::read(dir.join("compile-manifest.json"))
             .ok()
             .map(|bytes| rvbench_runtime_interface::sha256_hex(&bytes)),
@@ -868,11 +880,16 @@ fn report_error(record: &JobRecord, details: &BTreeMap<String, Value>) -> Value 
         .unwrap_or("internal")
         .to_string();
     let code = match code.as_str() {
-        "run-failed" => "runtime_exception",
-        "measurement-invalid" => "measurement_mismatch",
-        "build-failed" => "compile_error",
-        "static-check-failed" => "static_check_failed",
-        other => other,
+        "run-failed" | "runtime_exception" => "runtime_exception",
+        "build-failed" | "compile_error" => "compile_error",
+        "static-check-failed" | "static_check_failed" => "static_check_failed",
+        "protocol-mismatch" | "protocol_mismatch" => "protocol_mismatch",
+        "build-timeout" | "timeout" => "timeout",
+        "oom" => "oom",
+        "grid_limit_exceeded" => "grid_limit_exceeded",
+        "correctness_mismatch" => "correctness_mismatch",
+        // job_report.schema.json error.code 闭集仅 9 个值；其余归口 internal（原 kind 保留于 message）。
+        _ => "internal",
     };
     let (eventual_code, hint) = if details.get("correct").and_then(Value::as_bool) == Some(false) {
         (
@@ -926,18 +943,9 @@ fn report_compilation(
         .and_then(|env| env.get("cc_version"))
         .and_then(Value::as_str)
         .unwrap_or("unknown");
-    let deferred = environment
-        .and_then(|env| env.get("runtimes"))
-        .and_then(Value::as_array)
-        .map(|runtimes| {
-            runtimes.iter().any(|entry| {
-                entry
-                    .get("toolchain")
-                    .and_then(|toolchain| toolchain.get("deferred_compilation"))
-                    .and_then(Value::as_str)
-                    == Some("true")
-            })
-        })
+    let deferred = compilation
+        .get("deferred_compilation")
+        .and_then(Value::as_bool)
         .unwrap_or(false);
     json!({
         "deferred": deferred,
@@ -987,10 +995,22 @@ fn report_correctness(details: &BTreeMap<String, Value>, hidden: bool) -> Value 
         } else {
             diagnostics.get("total_elements").cloned().unwrap_or(Value::Null)
         },
-        "mismatch_count": diagnostics.get("mismatch_count"),
+        "mismatch_count": if hidden {
+            Value::Null
+        } else {
+            diagnostics.get("mismatch_count").cloned().unwrap_or(Value::Null)
+        },
         "mismatch_ratio": diagnostics.get("mismatch_ratio"),
-        "nan_count": diagnostics.get("nan_count"),
-        "inf_count": diagnostics.get("inf_count"),
+        "nan_count": if hidden {
+            Value::Null
+        } else {
+            diagnostics.get("nan_count").cloned().unwrap_or(Value::Null)
+        },
+        "inf_count": if hidden {
+            Value::Null
+        } else {
+            diagnostics.get("inf_count").cloned().unwrap_or(Value::Null)
+        },
         "max_abs_error": details
             .get("max_abs_error")
             .cloned()
@@ -1015,7 +1035,11 @@ fn report_performance(details: &BTreeMap<String, Value>, metrics: &Value, hw: &V
     let candidate = metrics.get("candidate_ms").cloned().unwrap_or(Value::Null);
     let reference = metrics.get("reference_ms").cloned().unwrap_or(Value::Null);
     let cv = candidate.get("cv").and_then(Value::as_f64);
-    let stability = stability_of(cv, false);
+    let stability = if median.is_some() {
+        Value::String(stability_of(cv, false).to_string())
+    } else {
+        Value::Null
+    };
     let breakdown = details
         .get("diagnostics")
         .and_then(|diag| diag.get("runtime_breakdown_ms"))

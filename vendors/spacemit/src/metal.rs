@@ -569,6 +569,14 @@ impl Metal for SpacemitMetal {
             reason: (skipped > 0).then(|| format!("budget_exhausted:{skipped}")),
             unstable: cv_max.is_some_and(|cv| cv > UNSTABLE_CV),
             elapsed_ms: started.elapsed().as_secs_f64() * 1000.0,
+            roi_gated: false,
+            roi_requested: budget.roi_gated,
+            roi_degradation: budget
+                .roi_gated
+                .then(|| "roi_gate_not_implemented".to_string()),
+            roi_window_ms: None,
+            telemetry_before: None,
+            telemetry_after: None,
         })
     }
 
@@ -1128,11 +1136,13 @@ mod tests {
                     name: "ipc".to_string(),
                     unit: Some("ratio"),
                     value: ipc,
+                    insufficient: None,
                 },
                 DerivedValue {
                     name: "core_busy".to_string(),
                     unit: Some("ratio"),
                     value: core_busy,
+                    insufficient: None,
                 },
             ]
         };

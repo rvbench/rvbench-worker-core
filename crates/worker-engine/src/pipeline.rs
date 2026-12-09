@@ -1259,21 +1259,23 @@ impl Pipeline {
                         .additional_properties
                         .insert("hw_roi_degradation".into(), Value::String(reason.clone()));
                 }
-                // L4 trace 包：只在 ROI 门控真的生效时落盘（默认不生成）。
+                // L4 trace 包：只在非隐藏用例且 ROI 门控真的生效时落盘（默认不生成）。
                 // 失败只影响 trace 自身，绝不影响作业结论。
-                let _ = crate::trace::write_trace(
-                    &built
-                        .dir
-                        .file_name()
-                        .map(|name| name.to_string_lossy().to_string())
-                        .unwrap_or_default(),
-                    "",
-                    &built.dir,
-                    Some(&metrics),
-                    &capture,
-                    capture.roi_gated,
-                    &physical,
-                );
+                if !crate::feedback::is_hidden_request(&built.request) {
+                    let _ = crate::trace::write_trace(
+                        &built
+                            .dir
+                            .file_name()
+                            .map(|name| name.to_string_lossy().to_string())
+                            .unwrap_or_default(),
+                        "",
+                        &built.dir,
+                        Some(&metrics),
+                        &capture,
+                        capture.roi_gated,
+                        &physical,
+                    );
+                }
                 phase.hardware = Some(metrics);
             }
             Err(error) => {
@@ -1526,9 +1528,10 @@ fn check_exit(
 }
 
 fn tail(text: &str) -> String {
-    let chars: Vec<char> = text.chars().collect();
-    let start = chars.len().saturating_sub(2000);
-    chars[start..].iter().collect()
+    match text.char_indices().rev().nth(1999) {
+        Some((idx, _)) => text[idx..].to_string(),
+        None => text.to_string(),
+    }
 }
 
 fn missing_install(runtime: &str) -> Install {

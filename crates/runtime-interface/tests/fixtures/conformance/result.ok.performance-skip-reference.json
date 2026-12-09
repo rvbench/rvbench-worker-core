@@ -1,0 +1,42 @@
+{
+  "protocol": "rvbench-runtime/0.1.0-alpha",
+  "runtime": "triton",
+  "runtime_version": "0.3.1",
+  "status": "dev",
+  "backend": "spacemit-k3",
+  "kind": "performance",
+  "op": "add",
+  "shape": [1048576],
+  "dtype": "float32",
+  "seed": 42,
+  "threads": 8,
+  "requested_threads": 8,
+  "granted_threads": 8,
+  "correct": true,
+  "reference": "torch-cpu-eager",
+  "atol": 1e-05,
+  "rtol": 1e-04,
+  "scope": "submitted-case",
+  "samples_ms": [1.842, 1.85, 1.836, 1.91, 1.844],
+  "reference_skipped": true,
+  "warmup": 3,
+  "repetitions": 5,
+  "compilation_excluded": true,
+  "clock": "CLOCK_MONOTONIC",
+  "diagnostics": {
+    "total_elements": 1048576,
+    "mismatch_count": 0,
+    "mismatch_ratio": 0.0,
+    "nan_count": 0,
+    "inf_count": 0,
+    "max_abs_error": 0.0,
+    "max_rel_error": 0.0,
+    "worst_samples": [],
+    "runtime_breakdown_ms": {
+      "import_ms": 4120.0,
+      "jit_compile_ms": 830.5,
+      "warmup_ms": 12.5,
+      "measure_wall_ms": 8.6
+    }
+  }
+}

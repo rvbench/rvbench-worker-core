@@ -93,7 +93,10 @@ impl Console {
         })
     }
     pub fn snapshot(&self) -> Arc<View> {
-        self.view.read().unwrap().clone()
+        self.view
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
     pub fn update(
         &self,
@@ -250,9 +253,12 @@ impl Console {
                 .compilation
                 .as_ref()
                 .and_then(|p| {
-                    p.artifacts
-                        .iter()
-                        .find(|a| a.path == "candidate.c" || a.path == "implementation.py")
+                    p.artifacts.iter().find(|a| {
+                        matches!(
+                            a.path.as_str(),
+                            "candidate.c" | "candidate.py" | "candidate.cpp" | "implementation.py"
+                        )
+                    })
                 })
                 .map(|a| a.sha256.clone());
             let mut row = json!({"job_id":r.job_id,"submitted_at":r.submitted_at,"backend":r.request.backend,"kind":r.request.kind,"state":r.state,"op":r.request.op,"shape":r.request.shape,"dtype":r.request.dtype,"worker_id":r.worker_id,"board_id":r.board_id,"source_sha256":implementation.clone().unwrap_or_else(||digest(&r.request.source)),"compilation_status":r.compilation.as_ref().map(|p|p.status.as_str()).unwrap_or("unknown"),"evaluation_status":r.evaluation.as_ref().map(|p|p.status.as_str()).unwrap_or("unknown")});
@@ -298,7 +304,7 @@ impl Console {
             let harness = comp
                 .artifacts
                 .iter()
-                .find(|a| a.path == "harness.c" || a.path == "harness.py");
+                .find(|a| matches!(a.path.as_str(), "harness.c" | "harness.py" | "harness.cpp"));
             if !eligible || !env.is_object() || harness.is_none() || !eval["clock"].is_string() {
                 v.excluded += 1;
                 continue;
@@ -351,10 +357,11 @@ impl Console {
             v.ranking.push(serde_json::from_value(group).unwrap());
         }
         let mut submitted = BTreeMap::<(String, String, String), u64>::new();
+        let mut agg_counts = BTreeMap::<(String, String, String), u64>::new();
         for ((b, k, s, o), n) in counts {
-            v.counts.push(
-                serde_json::from_value(json!({"kind":k,"state":s,"origin":o,"count":n})).unwrap(),
-            );
+            *agg_counts
+                .entry((k.clone(), s.clone(), o.clone()))
+                .or_default() += n;
             let labels = format!("{base}backend=\"{b}\",kind=\"{k}\",state=\"{s}\",origin=\"{o}\"");
             sample(&mut v.metrics, &format!("{prefix}_jobs"), &labels, n as f64);
             if !["queued", "running"].contains(&s.as_str()) {
@@ -366,6 +373,11 @@ impl Console {
                 );
             }
             *submitted.entry((b, k, o)).or_default() += n;
+        }
+        for ((k, s, o), n) in agg_counts {
+            v.counts.push(
+                serde_json::from_value(json!({"kind":k,"state":s,"origin":o,"count":n})).unwrap(),
+            );
         }
         for ((b, k, o), n) in submitted {
             sample(
@@ -498,7 +510,10 @@ impl Console {
                 n as f64,
             );
         }
-        *self.view.write().unwrap() = Arc::new(v);
+        *self
+            .view
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Arc::new(v);
     }
     pub fn workers(&self, v: &View) -> Vec<ObservedWorker> {
         let now = seconds();
@@ -597,7 +612,12 @@ impl Console {
                 }
             }
         }
-        for ((route, method, status), n) in self.http.lock().unwrap().iter() {
+        for ((route, method, status), n) in self
+            .http
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+        {
             sample(
                 &mut out,
                 "rvbench_http_requests_total",
@@ -703,7 +723,7 @@ pub async fn http_metrics(
     let response = next.run(req).await;
     *c.http
         .lock()
-        .unwrap()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
         .entry((route, method, response.status().as_u16()))
         .or_default() += 1;
     response

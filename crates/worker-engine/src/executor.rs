@@ -496,6 +496,7 @@ impl Executor {
                 tokio::time::sleep(Duration::from_millis(150)).await;
                 continue;
             };
+            let job_id_on_panic = record.job_id.clone();
             let pipeline = self.pipeline.clone();
             let dir = self.data_dir.join("jobs").join(&record.job_id);
             let environment =
@@ -511,9 +512,28 @@ impl Executor {
                 )
             })
             .await;
-            let Ok(record) = finished else {
-                // 旧实现同样不处理 panic：任务留在 Running，重启恢复会把它落成 Failed。
-                continue;
+            let record = match finished {
+                Ok(record) => record,
+                Err(join_err) => {
+                    eprintln!("execute_one panicked for job {job_id_on_panic}: {join_err}");
+                    let err_msg = format!("worker execution panicked: {join_err}");
+                    let _ = self
+                        .store
+                        .tx(move |state| {
+                            if let Some(job) = state.jobs.get_mut(&job_id_on_panic) {
+                                job.record.state = JobState::Failed;
+                                job.record.error = Some(err_msg);
+                                job.record.finished_at = Some(now());
+                                if let Some(assignment) = &job.assignment {
+                                    let ev = event(assignment, &job.record);
+                                    state.outbox.insert(ev.event_id.clone(), ev);
+                                }
+                            }
+                            Ok(())
+                        })
+                        .await;
+                    continue;
+                }
             };
             let result = self
                 .store
@@ -754,7 +774,6 @@ fn execute_one(
         queue_wait,
     };
     let mut phase_start = Instant::now();
-    let mut evaluating = false;
     let mut func_job = false;
     let mut smoke_seconds = 0.0_f64;
     let outcome: Result<(), JobFailure> = (|| {
@@ -768,7 +787,7 @@ fn execute_one(
             )
         })?;
         record.compilation = Some(compilation);
-        evaluating = true;
+
         phase_start = Instant::now();
         // 冒烟：吸收延迟编译 / 首次调用 / 首次分配（FINAL §7.4）。
         let smoke_start = Instant::now();
@@ -893,11 +912,11 @@ fn execute_one(
             }
         }
     }
-    // L1 / L2 落盘放在证据声明之后：result.json / report.json 要看得见这份证据清单。
-    crate::feedback::write_artifacts(&record, &dir, &environment);
     let stderr = std::fs::read_to_string(dir.join("last-stderr.log")).unwrap_or_default();
     record.logs = tail_chars(&stderr, stderr_tail_chars);
     record.finished_at = Some(now());
+    // L1 / L2 落盘放在 finished_at 与证据声明之后，确保 timestamps.finished_at 落盘非 null。
+    crate::feedback::write_artifacts(&record, &dir, &environment);
     record
 }
 

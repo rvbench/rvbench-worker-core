@@ -117,6 +117,8 @@ struct ResultMirror {
     clock: String,
     #[serde(default)]
     checksum: Option<f64>,
+    #[serde(default)]
+    reference_skipped: Option<bool>,
     #[serde(flatten)]
     extra: BTreeMap<String, Value>,
 }
@@ -398,15 +400,11 @@ pub fn validate_result(
     }
     // 7) samples：performance 必填且长度 == repetitions；correctness/func 可省。
     //
-    // Pass 1 例外（与 runtime-core 的 `result_skipped` 同口径）：harness 在
+    // Pass 1 例外（与 runtime-core 的 `reference_skipped` 同口径）：harness 在
     // `RVBENCH_SKIP_REFERENCE=1` 下不跑 reference，必须显式声明
     // `reference_skipped: true`，此时 reference_samples_ms 允许缺省。
     // 这不是"校验通过"，而是"本次没校验"——由 Pass 2 补上。
-    let reference_skipped = result
-        .extra
-        .get("reference_skipped")
-        .and_then(serde_json::Value::as_bool)
-        .unwrap_or(false);
+    let reference_skipped = result.reference_skipped.unwrap_or(false);
     match expect.kind {
         JobKind::Performance => {
             let samples = result.samples_ms.as_ref().ok_or_else(|| {

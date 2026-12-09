@@ -108,9 +108,9 @@
     const attrs = req.attributes || {};
     if (attrs.lane) parts.push("--lane", String(attrs.lane));
     Object.keys(attrs).forEach(k => {
-      if (k !== "lane" && attrs[k] != null && attrs[k] !== "") parts.push("--attr", k + "=" + attrs[k]);
+      if (k !== "lane" && k !== "roi_trace" && attrs[k] != null && attrs[k] !== "") parts.push("--attr", k + "=" + attrs[k]);
     });
-    if (req.roi_trace === true) parts.push("--roi-trace");
+    if (attrs.roi_trace === true || req.roi_trace === true) parts.push("--roi-trace");
     parts.push("--wait");
     return parts.join(" ");
   }
@@ -157,7 +157,7 @@
         + '<div class="vw-kv"><span class="k">Board ID</span><span class="v">' + esc(caps.board_id || "—") + "</span></div>"
         + '<div class="vw-kv"><span class="k">Backend</span><span class="v">' + esc(caps.backend || "—") + "</span></div>"
         + '<div class="vw-kv"><span class="k">Protocol Version</span><span class="v">' + esc(h.protocol_version || caps.protocol_version || "—") + "</span></div>"
-        + '<div class="vw-kv"><span class="k">Capacity / Threads</span><span class="v">' + esc(String(caps.capacity || 1)) + " / " + esc(String(env.threads || "—")) + "</span></div>"
+        + '<div class="vw-kv"><span class="k">Capacity / Threads</span><span class="v">' + esc(String(caps.capacity || 1)) + " / " + esc(String((env.worker && env.worker.threads) || env.threads || "—")) + "</span></div>"
         + '<div class="vw-kv"><span class="k">Healthz RTT</span><span class="v">' + (RV.state.healthRttMs != null ? esc(RV.state.healthRttMs + " ms") : "—") + "</span></div>"
         + '<div class="vw-kv"><span class="k">Execution Backend / SoC</span><span class="v">' + esc(env.execution_backend || "silicon") + (env.soc ? " · " + esc(env.soc) : "") + "</span></div>"
         + '<div class="vw-kv"><span class="k">ISA / VLEN</span><span class="v">' + esc(env.isa || "—") + (env.vlen_bits ? " · " + esc(env.vlen_bits + "b") : "") + "</span></div>"
@@ -193,9 +193,9 @@
 
     const queueCard = RV.card({
       title: "本地队列与近期任务",
-      sub: "进行中 " + activeCount + " · 完成 " + doneCount + " · 失败/超时 " + failCount + (sum && sum.jobs ? " · 总计 " + sum.jobs.total : ""),
+      sub: "进行中 " + activeCount + " · 完成 " + doneCount + " · 失败/超时 " + failCount + (sum && Array.isArray(sum.counts) ? " · 总计 " + sum.counts.reduce((acc, c) => acc + (Number(c.count) || 0), 0) : (sum && sum.jobs ? " · 总计 " + sum.jobs.total : "")),
       actions: '<button class="btn" type="button" data-go="/results">全部任务</button>',
-      body: jobList.length ? '<div class="tblwrap"><table><thead><tr><th>Job ID</th><th>Runtime</th><th>算子</th><th>类型</th><th>状态</th><th>提交时间</th></tr></thead><tbody>'
+      body: jobList.length ? '<div class="tblwrap"><table class="tbl"><thead><tr><th>Job ID</th><th>Runtime</th><th>算子</th><th>类型</th><th>状态</th><th>提交时间</th></tr></thead><tbody>'
         + jobList.slice(0, 8).map(j => {
             const req = j.request || {};
             return '<tr style="cursor:pointer" data-open-job="' + esc(j.job_id) + '">'
@@ -245,7 +245,7 @@
       memory_tier: (draftFromRerun && draftFromRerun.attributes && draftFromRerun.attributes.memory_tier) || "",
       buffer_alignment_bytes: (draftFromRerun && draftFromRerun.attributes && draftFromRerun.attributes.buffer_alignment_bytes) || "",
       data_cache_policy: (draftFromRerun && draftFromRerun.attributes && draftFromRerun.attributes.data_cache_policy) || "",
-      roi_trace: !!(draftFromRerun && draftFromRerun.roi_trace),
+      roi_trace: !!(draftFromRerun && ((draftFromRerun.attributes && draftFromRerun.attributes.roi_trace) || draftFromRerun.roi_trace)),
       source: (draftFromRerun && draftFromRerun.source) || (defaultRt ? sampleSource(defaultRt.id, "add") : "")
     };
     draftFromRerun = null;
@@ -261,8 +261,8 @@
         op: formState.op,
         shape,
         dtype: formState.dtype,
-        seed: Number(formState.seed) || 42,
-        warmup: Number(formState.warmup) || 0,
+        seed: (formState.seed !== "" && Number.isFinite(Number(formState.seed))) ? Number(formState.seed) : 42,
+        warmup: (formState.warmup !== "" && Number.isFinite(Number(formState.warmup))) ? Number(formState.warmup) : 0,
         repetitions: Number(formState.repetitions) || 1,
         timeout_secs: Number(formState.timeout_secs) || 180,
         source_kind: formState.source_kind,
@@ -274,8 +274,8 @@
       if (formState.memory_tier) attrs.memory_tier = formState.memory_tier;
       if (formState.buffer_alignment_bytes) attrs.buffer_alignment_bytes = formState.buffer_alignment_bytes;
       if (formState.data_cache_policy) attrs.data_cache_policy = formState.data_cache_policy;
+      if (formState.roi_trace) attrs.roi_trace = true;
       if (Object.keys(attrs).length) req.attributes = attrs;
-      if (formState.roi_trace) req.roi_trace = true;
       return req;
     }
 
@@ -366,8 +366,10 @@
           + '<div class="vw-drop" id="wsDrop">将 .c / .py / .mlir 文件拖拽到此处，自动填充源码并推断 source_kind</div>'
           + '<textarea class="vw-code-area" id="wsSource" spellcheck="false">' + esc(formState.source) + "</textarea>"
           + "</div>"
+          + '<div id="wsCheckBox">'
           + (check.errs.length ? '<div class="vw-alert bad" style="margin-bottom:10px">' + check.errs.map(e => "• " + esc(e)).join("<br>") + "</div>" : "")
           + (check.warns.length ? '<div class="vw-alert warn" style="margin-bottom:10px">' + check.warns.map(w => "⚠ " + esc(w)).join("<br>") + "</div>" : "")
+          + '</div>'
           + '<div style="display:flex;gap:10px;align-items:center"><button class="primary" type="button" id="wsSubmitBtn"' + (check.errs.length ? " disabled" : "") + ">提交到 Worker (POST /jobs)</button></div>"
       });
 
@@ -414,6 +416,11 @@
           if (redr) draw();
           else {
             const nextReq = buildRequest();
+            const nextCheck = validateLocal(nextReq);
+            const cEl = RV.$("wsCheckBox"), sBtn = RV.$("wsSubmitBtn");
+            if (cEl) cEl.innerHTML = (nextCheck.errs.length ? '<div class="vw-alert bad" style="margin-bottom:10px">' + nextCheck.errs.map(e => "• " + esc(e)).join("<br>") + "</div>" : "")
+              + (nextCheck.warns.length ? '<div class="vw-alert warn" style="margin-bottom:10px">' + nextCheck.warns.map(w => "⚠ " + esc(w)).join("<br>") + "</div>" : "");
+            if (sBtn) sBtn.disabled = nextCheck.errs.length > 0;
             const rEl = RV.$("wsRvbPreview"), jEl = RV.$("wsJsonPreview");
             if (rEl) rEl.textContent = buildRvbCommand(nextReq);
             if (jEl) jEl.textContent = JSON.stringify({ request: nextReq }, null, 2);
@@ -423,12 +430,12 @@
       bind("wsKind", "kind", true);
       bind("wsOp", "op", true);
       bind("wsDtype", "dtype", true);
-      bind("wsShape", "shape", true);
+      bind("wsShape", "shape", false);
       bind("wsSk", "source_kind", true);
       bind("wsEntry", "entry", false);
       bind("wsWarmup", "warmup", false);
       bind("wsRep", "repetitions", false);
-      bind("wsTimeout", "timeout_secs", true);
+      bind("wsTimeout", "timeout_secs", false);
       bind("wsLane", "lane", true);
       bind("wsMemTier", "memory_tier", false);
       bind("wsAlign", "buffer_alignment_bytes", false);
@@ -535,7 +542,7 @@
       sub: "共 " + list.length + " 条（含进行中与历史终态）",
       actions: '<button class="primary small" type="button" data-go="/submit">新建任务</button>',
       body: filterBar + (list.length
-        ? '<div class="tblwrap"><table><thead><tr><th>Job ID</th><th>Runtime</th><th>算子</th><th>类型</th><th>状态</th><th>正确性</th><th>中位耗时</th><th>操作</th></tr></thead><tbody>' + rowsHtml + "</tbody></table></div>"
+        ? '<div class="tblwrap"><table class="tbl"><thead><tr><th>Job ID</th><th>Runtime</th><th>算子</th><th>类型</th><th>状态</th><th>正确性</th><th>中位耗时</th><th>操作</th></tr></thead><tbody>' + rowsHtml + "</tbody></table></div>"
         : '<div class="muted">暂无匹配的任务记录。</div>')
     }) + "</div>";
 
@@ -574,20 +581,28 @@
     });
 
     async function fetchDetails(waitSec){
-      const url = "/jobs/" + encodeURIComponent(jobId) + (waitSec ? "?wait=" + waitSec : "");
-      record = await RV.api(url, { silent: true });
-      const done = record && !["queued", "running"].includes(record.state);
-      if (done) {
-        const [r1, r2] = await Promise.all([
-          RV.api("/jobs/" + encodeURIComponent(jobId) + "/result", { silent: true }).catch(() => null),
-          RV.api("/jobs/" + encodeURIComponent(jobId) + "/report", { silent: true }).catch(() => null)
-        ]);
-        jobResult = r1;
-        jobReport = r2;
-      }
-      renderDrawer();
-      if (!stopped && record && ["queued", "running"].includes(record.state)) {
-        setTimeout(() => { if (!stopped) fetchDetails(10); }, 500);
+      try {
+        const url = "/jobs/" + encodeURIComponent(jobId) + (waitSec ? "?wait=" + waitSec : "");
+        record = await RV.api(url, { silent: true });
+        if (stopped) return;
+        const done = record && !["queued", "running"].includes(record.state);
+        if (done) {
+          const [r1, r2] = await Promise.all([
+            RV.api("/jobs/" + encodeURIComponent(jobId) + "/result", { silent: true }).catch(() => null),
+            RV.api("/jobs/" + encodeURIComponent(jobId) + "/report", { silent: true }).catch(() => null)
+          ]);
+          if (stopped) return;
+          jobResult = r1;
+          jobReport = r2;
+        }
+        renderDrawer();
+        if (!stopped && record && ["queued", "running"].includes(record.state)) {
+          setTimeout(() => { if (!stopped) fetchDetails(10); }, 500);
+        }
+      } catch (err) {
+        if (stopped) return;
+        const body = RV.$("wrDrawerBody");
+        if (body) body.innerHTML = '<div class="vw-alert bad">读取任务详情失败：' + esc(err && err.message || "未知错误") + "</div>";
       }
     }
 
@@ -641,8 +656,10 @@
       if (det.programs != null) diagPairs.push(["programs", det.programs]);
       if (det.coverage != null) diagPairs.push(["coverage", typeof det.coverage === "object" ? JSON.stringify(det.coverage) : det.coverage]);
       if (det.output_sha256) diagPairs.push(["output_sha256", det.output_sha256]);
-      if (timings.compile != null) diagPairs.push(["compile_s", RV.fmt(timings.compile, 3) + "s"]);
-      if (timings.evaluate != null) diagPairs.push(["evaluate_s", RV.fmt(timings.evaluate, 3) + "s"]);
+      const compileSec = timings.compiler ?? timings.compile;
+      const evalSec = timings.evaluator ?? timings.evaluate;
+      if (compileSec != null) diagPairs.push(["compiler_s", RV.fmt(compileSec, 3) + "s"]);
+      if (evalSec != null) diagPairs.push(["evaluator_s", RV.fmt(evalSec, 3) + "s"]);
 
       const artifacts = [].concat(comp.artifacts || [], evalP.artifacts || []);
       const diagHtml = (diagPairs.length || artifacts.length)
@@ -666,6 +683,7 @@
       const comp = jobReport.compilation;
       let html = '<div class="v-results-drawer">';
       html += '<div class="vw-alert ' + (jobReport.outcome === "passed" ? "ok" : "bad") + '"><b>' + esc(jobReport.stage) + " · " + esc(jobReport.outcome) + "</b><br>" + esc(jobReport.summary || "") + "</div>";
+      if (jobReport.redacted === true) html += '<div class="note">隐藏用例：worst_samples、total_elements 与日志入口已清空；passed / mismatch_ratio 保留用于判断是否失败。</div>';
       if (err) {
         html += '<div class="vw-alert bad"><b>' + esc(err.code || "error") + "</b>"
           + (err.location ? ' <span class="mono">' + esc((err.location.file || "") + ":" + (err.location.line || "")) + "</span>" : "")
@@ -674,8 +692,8 @@
       }
       if (corr && corr.checked) {
         html += '<div class="v-results-phase"><h3>正确性诊断</h3><div class="vw-kv-grid">'
-          + '<div class="vw-kv"><span class="k">mismatch</span><span class="v">' + esc(String(corr.mismatch_count || 0)) + " / " + esc(String(corr.total_elements || 0)) + "</span></div>"
-          + '<div class="vw-kv"><span class="k">NaN / Inf</span><span class="v">' + esc(String(corr.nan_count || 0)) + " / " + esc(String(corr.inf_count || 0)) + "</span></div>"
+          + '<div class="vw-kv"><span class="k">mismatch</span><span class="v">' + esc(String(corr.mismatch_count ?? "—")) + " / " + esc(String(corr.total_elements ?? "—")) + "</span></div>"
+          + '<div class="vw-kv"><span class="k">NaN / Inf</span><span class="v">' + esc(String(corr.nan_count ?? "—")) + " / " + esc(String(corr.inf_count ?? "—")) + "</span></div>"
           + '<div class="vw-kv"><span class="k">max_abs / rel</span><span class="v">' + esc(String(corr.max_abs_error ?? "—")) + " / " + esc(String(corr.max_rel_error ?? "—")) + "</span></div>"
           + "</div>";
         if (Array.isArray(corr.worst_samples) && corr.worst_samples.length) {
@@ -696,7 +714,7 @@
           + "</div>";
         if (Array.isArray(perf.bottleneck_hints) && perf.bottleneck_hints.length) {
           html += '<div style="margin-top:8px;display:flex;flex-direction:column;gap:6px">'
-            + perf.bottleneck_hints.map(h => '<div class="vw-alert ' + (h.severity === "warn" ? "warn" : "ok") + '">[' + esc(h.cluster || "cluster") + "] " + esc(h.message) + "</div>").join("")
+            + perf.bottleneck_hints.map(h => '<div class="vw-alert ' + ((h.severity === "warning" || h.severity === "warn") ? "warn" : "ok") + '">[' + esc(h.cluster || "cluster") + "] " + esc(h.message) + "</div>").join("")
             + "</div>";
         }
         html += "</div>";
@@ -777,7 +795,6 @@
     const q = RV.q();
     const params = new URLSearchParams();
     if (q.op) params.set("op", q.op);
-    if (q.dtype) params.set("dtype", q.dtype);
     if (q.metric) params.set("metric", q.metric);
     const page = await RV.api("/leaderboard" + (params.toString() ? "?" + params.toString() : ""), { silent: true }).catch(() => ({ groups: [], entries: [] }));
     const entries = Array.isArray(page && page.entries) ? page.entries : [];
@@ -795,17 +812,22 @@
       + '<button class="btn" type="button" data-refresh>刷新</button></div>';
 
     const tbl = rows.length
-      ? '<div class="tblwrap"><table><thead><tr><th>#</th><th>Job ID</th><th>Runtime</th><th>算子 / Dtype</th><th>Shape</th><th>Median (ms)</th><th>Speedup</th><th>稳定性</th></tr></thead><tbody>'
-        + rows.map((r, i) => '<tr style="cursor:pointer" data-lb-job="' + esc(r.job_id) + '">'
-          + '<td><span class="v-rank-no' + (i === 0 ? " is-first" : "") + '">' + (i + 1) + "</span></td>"
-          + '<td class="mono">' + esc(String(r.job_id || "").slice(0, 12)) + "</td>"
-          + '<td class="mono">' + esc(r.runtime || "—") + "</td>"
-          + '<td class="mono">' + esc(r.op || "—") + " " + esc(r.dtype || "") + "</td>"
-          + '<td class="mono">' + esc(Array.isArray(r.shape) ? r.shape.join("x") : "—") + "</td>"
-          + '<td class="mono">' + (r.median_ms != null ? esc(RV.fmt(r.median_ms, 3)) : "—") + "</td>"
-          + '<td class="mono">' + (r.speedup != null ? esc(RV.fmt(r.speedup, 2) + "x") : "—") + "</td>"
-          + "<td>" + (r.stability ? RV.badge(r.stability, r.stability === "stable" ? "ok" : "warn") : "—") + "</td></tr>"
-        ).join("") + "</tbody></table></div>"
+      ? '<div class="tblwrap"><table class="tbl"><thead><tr><th>#</th><th>Job ID</th><th>Runtime</th><th>算子 / Dtype</th><th>Shape</th><th>Median (ms)</th><th>Speedup</th><th>稳定性</th></tr></thead><tbody>'
+        + rows.map((r, i) => {
+          const job = r.job || r;
+          const rankNo = r.rank != null ? r.rank : (i + 1);
+          const sp = r.speedup != null ? r.speedup : job.speedup;
+          const stab = job.stability || (job.hardware && job.hardware.stability) || (job.unstable === true ? "unstable" : null);
+          return '<tr style="cursor:pointer" data-lb-job="' + esc(job.job_id) + '">'
+            + '<td><span class="v-rank-no' + (rankNo === 1 ? " is-first" : "") + '">' + esc(String(rankNo)) + "</span></td>"
+            + '<td class="mono">' + esc(String(job.job_id || "").slice(0, 12)) + "</td>"
+            + '<td class="mono">' + esc(typeof job.runtime === "object" && job.runtime ? (job.runtime.id + (job.runtime.version ? "@" + job.runtime.version : "")) : (job.runtime || "—")) + "</td>"
+            + '<td class="mono">' + esc(job.op || "—") + " " + esc(job.dtype || "") + "</td>"
+            + '<td class="mono">' + esc(Array.isArray(job.shape) ? job.shape.join("x") : "—") + "</td>"
+            + '<td class="mono">' + (job.median_ms != null ? esc(RV.fmt(job.median_ms, 3)) : "—") + "</td>"
+            + '<td class="mono">' + (sp != null ? esc(RV.fmt(sp, 2) + "x") : "—") + "</td>"
+            + "<td>" + (stab ? RV.badge(stab, stab === "stable" ? "ok" : "warn") : "—") + "</td></tr>";
+        }).join("") + "</tbody></table></div>"
       : '<div class="muted">当前筛选下暂无排行榜记录。</div>';
 
     el.innerHTML = '<div class="page">' + RV.card({
@@ -860,7 +882,7 @@
         "<tr><td class=\"mono muted\">" + esc(a.at || a.timestamp || "—") + "</td>"
         + '<td class="mono">' + esc(a.key || "—") + "</td>"
         + '<td class="mono">' + esc(a.action || a.op || "set") + "</td>"
-        + '<td class="mono">' + esc(JSON.stringify(a.before ?? a.old_value ?? null)) + " → " + esc(JSON.stringify(a.after ?? a.new_value ?? a.value ?? null)) + "</td>"
+        + '<td class="mono">' + esc(JSON.stringify(a.old ?? a.before ?? a.old_value ?? null)) + " → " + esc(JSON.stringify(a.new ?? a.after ?? a.new_value ?? a.value ?? null)) + "</td>"
         + '<td class="mono muted">' + esc(a.remote || "local") + "</td></tr>"
       ).join("");
 
@@ -870,13 +892,13 @@
             title: "Worker 运维配置 (/flags)",
             sub: "worker_id: " + (flagsData.worker_id || "—") + " · 共 " + list.length + " 项（动态渲染服务端全部 flag）",
             actions: '<button class="btn" type="button" id="wfRefresh">刷新</button>',
-            body: '<div class="tblwrap"><table><thead><tr><th>Key</th><th>当前值</th><th>Source</th><th>Settable</th><th>Bounds</th><th>Default</th><th>热改操作</th></tr></thead><tbody>' + rows + "</tbody></table></div>"
+            body: '<div class="tblwrap"><table class="tbl"><thead><tr><th>Key</th><th>当前值</th><th>Source</th><th>Settable</th><th>Bounds</th><th>Default</th><th>热改操作</th></tr></thead><tbody>' + rows + "</tbody></table></div>"
           })
         + RV.card({
             title: "变更审计日志 (最近 50 条)",
             sub: "来源：GET /flags/audit",
             body: audit.length
-              ? '<div class="tblwrap"><table><thead><tr><th>时间</th><th>Key</th><th>动作</th><th>变更</th><th>来源</th></tr></thead><tbody>' + auditRows + "</tbody></table></div>"
+              ? '<div class="tblwrap"><table class="tbl"><thead><tr><th>时间</th><th>Key</th><th>动作</th><th>变更</th><th>来源</th></tr></thead><tbody>' + auditRows + "</tbody></table></div>"
               : '<div class="muted">暂无热改审计记录。</div>'
           })
         + "</div>";

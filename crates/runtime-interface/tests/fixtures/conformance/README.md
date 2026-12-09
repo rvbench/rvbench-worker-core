@@ -1,7 +1,7 @@
 # protocol/conformance
 
 FINAL-2026-12-03 §10.2 的正反例正本（R01 落盘，R10/worker-core 复用）。
-命名与 §10.2 逐名对应，共 40 个 *.json；由 crates/runtime-core/tests/conformance.rs
+命名与 §10.2 逐名对应，共 41 个 *.json（40 个 §10.2 正反例 + T12 新增的 `job.mm.f32.n.json`）；由 crates/runtime-core/tests/conformance.rs
 用 cargo test 消费：\`.ok.\` 必须通过、\`.bad.\` 必须在下列「检查点」失败
 （失败断言 = BuildError.kind + details.check，见 docs/protocol.md 的错误码映射表）。
 
@@ -16,9 +16,15 @@ FINAL-2026-12-03 §10.2 的正反例正本（R01 落盘，R10/worker-core 复用
 
 ## job fixtures 语义（F-2 裁决）
 
-- `job.mm.f32.json`：mm 的 shape 约定 = **rank2 [M,K]**（wire worker-contract 强制 mm/mv rank 2；
+- `job.mm.f32.json`：mm 的 rank2 约定 = **rank2 [M,K]**（A=[M,K]、B=[K,K]、C=[M,K]；
   R06 harness 的 mm=[M,K]），fixture 用 `[128, 128]`；`crates/runtime-core/tests/conformance.rs`
   断言 `shape.len() == 2` 防漂移。
+- `job.mm.f32.n.json`（T12 / D-T20 新增）：mm 的 rank3 约定 = **rank3 [M,K,N]**
+  （A=[M,K]、B=[K,N]、C=[M,N]），fixture 用 `[15, 160, 1024]`（与官方 suites
+  `nano.mm.C01` 的形状语义一致）；同一测试断言 `shape.len() == 3`。
+  **wire 的 `shape` 本就允许 1–6 维，本次只改 op 契约**（worker-contract `validate_request`：
+  mm 允许 rank 2 或 3，mv 仍只允许 rank 2），不改任何 schema。rank2 保持兼容。
+  llvm 0.2.0 仍只支持 rank2，rank3 请求在运行期被它 reject（EXIT_REJECT）。
 - `job.add.f32.json`：add 的 shape 是 1–6 维任意形状，fixture 用 `[64, 64]`。
 
 ## 交叉一致性（测试强制，编辑 fixture 时必须同步）

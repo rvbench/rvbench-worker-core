@@ -153,10 +153,10 @@ fn conformance_fixtures_are_copied_byte_for_byte() {
             }
         }
     }
-    // FINAL §10.2 的 40 个 fixture + files/request.json（真实字节 fixture）= 41。
+    // FINAL §10.2 的 40 个 fixture + T12 mm rank3 + Pass1 skip-reference + files/request.json = 43。
     assert_eq!(
-        json_count, 41,
-        "FINAL §10.2 的 40 个 fixture + files/request.json"
+        json_count, 43,
+        "42 个 conformance fixtures + files/request.json"
     );
     assert!(
         total >= 57,

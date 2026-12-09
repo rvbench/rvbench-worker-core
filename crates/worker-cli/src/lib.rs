@@ -257,21 +257,40 @@ fn trace_command<V: Vendor>(config_path: &Path, command: &TraceCommand) -> Resul
             let Some(path) = entry.get("path").and_then(|path| path.as_str()) else {
                 continue;
             };
-            // manifest 里的 path 是相对文件名；拒绝任何带分隔符或 .. 的值。
+            // manifest 里的 path 是相对文件名；拒绝空串、.、带分隔符或 .. 的值。
             anyhow::ensure!(
-                !path.contains('/') && !path.contains('\\') && !path.contains(".."),
+                !path.is_empty()
+                    && path != "."
+                    && !path.contains('/')
+                    && !path.contains('\\')
+                    && !path.contains(".."),
                 "manifest file path {path} must be a plain file name"
             );
+            // fail-closed：只有明确标为 contains_user_code: false 才允许进入脱敏包。
             if entry
                 .get("contains_user_code")
                 .and_then(|flag| flag.as_bool())
-                == Some(true)
+                != Some(false)
             {
                 skipped.push(path.to_string());
                 continue;
             }
-            let bytes = std::fs::read(trace_dir.join(path))
-                .with_context(|| format!("cannot read {}", trace_dir.join(path).display()))?;
+            let file_path = trace_dir.join(path);
+            let meta = std::fs::symlink_metadata(&file_path)
+                .with_context(|| format!("cannot stat {}", file_path.display()))?;
+            anyhow::ensure!(
+                meta.file_type().is_file(),
+                "refusing non-regular file or symlink in trace export: {path}"
+            );
+            let bytes = std::fs::read(&file_path)
+                .with_context(|| format!("cannot read {}", file_path.display()))?;
+            if let Some(expected_sha) = entry.get("sha256").and_then(|v| v.as_str()) {
+                let actual_sha = rvbench_runtime_interface::sha256_hex(&bytes);
+                anyhow::ensure!(
+                    actual_sha == expected_sha,
+                    "sha256 mismatch for {path}: expected {expected_sha}, got {actual_sha}"
+                );
+            }
             let value: serde_json::Value = serde_json::from_slice(&bytes)
                 .with_context(|| format!("{path} is not valid JSON"))?;
             files.insert(path.to_string(), value);
@@ -580,15 +599,6 @@ fn default_docs_path() -> PathBuf {
         return workspace;
     }
     PathBuf::from("docs/flags.md")
-}
-
-/// Phase 0 占位入口：`vendors/_template` 还用它，W60 定稿后删除。
-pub fn skeleton_main(vendor: &str) -> ! {
-    eprintln!(
-        "rvbench-worker-{vendor}: skeleton entry.\n\
-         请改用 worker_cli::main::<Vendor>() 并配置 board.chip。"
-    );
-    std::process::exit(2)
 }
 
 #[cfg(test)]

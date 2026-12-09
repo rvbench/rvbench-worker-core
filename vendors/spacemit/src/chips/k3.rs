@@ -71,6 +71,7 @@ pub const CAPTURE_BUDGET: CaptureBudget = CaptureBudget {
     timeout_secs: 300,
     clusters: None,
     events: None,
+    roi_gated: false,
 };
 
 /// K3 的采集计划：事件表 + 恒不可测单元 + 派生公式。
@@ -108,9 +109,10 @@ pub fn profile(identity: &'static ChipDescriptor) -> BoardProfile {
             ("A100", ClusterKind::Efficiency, 8),
             CpuFacts {
                 arch: "riscv64".to_string(),
-                isa: None,
-                vlen_bits: None,
+                isa: Some("rv64gcv".to_string()),
+                vlen_bits: Some(256),
             },
+            Some(4),
         ),
         measurement: MeasurementSet {
             spec: "hw/1".to_string(),
@@ -181,6 +183,7 @@ pub fn derive(counters: &[CounterValue], wall_ms: Option<f64>) -> Vec<DerivedVal
         name: name.to_string(),
         unit: Some("ratio"),
         value,
+        insufficient: None,
     };
     vec![
         value("ipc", ratio(get("instructions"), get("cycles"))),

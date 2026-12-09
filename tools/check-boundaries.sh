@@ -179,8 +179,8 @@ check_vendor() {
 }
 
 case "$mode" in
-    all)    check_grep; check_vendor; check_deps || true ;;
-    deps)   check_deps || true ;;
+    all)    check_grep; check_vendor; check_deps ;;
+    deps)   check_deps ;;
     grep)   check_grep ;;
     vendor) check_vendor ;;
     *)      say "usage: $0 [all|deps|grep|vendor]"; exit 2 ;;
