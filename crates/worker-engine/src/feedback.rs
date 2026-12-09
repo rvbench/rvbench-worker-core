@@ -27,6 +27,28 @@ const UNSTABLE_CV: f64 = 0.10;
 /// `logs/` 下允许的阶段，顺序即 UI 的展示顺序。
 const STAGES: [&str; 4] = ["build", "smoke", "measure", "observe"];
 
+/// 隐藏用例的 `attributes` 标记键。
+///
+/// 判据由提交方（suite runner）显式声明：worker 不解析 suite 目录，无法自己认出
+/// 哪些 case 是隐藏的。缺省按公开处理——**默认不脱敏**，因为把公开结果误判成隐藏会
+/// 毁掉可复现性，而把隐藏误判成公开只会在 Manager 侧被二次拦下。
+pub const HIDDEN_ATTRIBUTE: &str = "hidden_case";
+
+/// 本次 attempt 是否为隐藏用例。
+fn is_hidden(record: &JobRecord) -> bool {
+    is_hidden_request(&record.request)
+}
+
+/// 请求是否声明为隐藏用例（HTTP 层与落盘层共用同一判据）。
+pub fn is_hidden_request(request: &rvbench_worker_contract::JobRequest) -> bool {
+    request
+        .attributes
+        .as_ref()
+        .and_then(|attributes| attributes.additional_properties.get(HIDDEN_ATTRIBUTE))
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+}
+
 /// 组装 L1 `result.json`。
 pub fn build_result(record: &JobRecord, dir: &Path, environment: &Value) -> Value {
     let request = &record.request;
@@ -36,6 +58,7 @@ pub fn build_result(record: &JobRecord, dir: &Path, environment: &Value) -> Valu
 
     let candidate_ms = latency_block(&details, "samples_ms", "median_ms");
     let reference_ms = reference_block(&details);
+    let hidden = is_hidden(record);
     let hardware = record
         .evaluation
         .as_ref()
@@ -71,12 +94,14 @@ pub fn build_result(record: &JobRecord, dir: &Path, environment: &Value) -> Valu
             },
             "workload": {
                 "op": request.op,
-                "shape": request.shape,
+                // 隐藏用例必须清掉能反推测试集的形状/种子/case（契约 job_result.schema.json
+                // 的 allOf 钉死了这一点）；op / dtype / suite 属于公开轴，保留以便归类。
+                "shape": if hidden { json!([]) } else { json!(request.shape) },
                 "dtype": request.dtype,
-                "seed": request.seed,
+                "seed": if hidden { json!(0) } else { json!(request.seed) },
                 "suite": request.suite,
-                "case": request.case,
-                "redacted": false,
+                "case": if hidden { Value::Null } else { json!(request.case) },
+                "redacted": hidden,
             },
             "execution": {
                 "kind": request.kind,
@@ -114,6 +139,7 @@ pub fn build_result(record: &JobRecord, dir: &Path, environment: &Value) -> Valu
                     .cloned()
                     .unwrap_or(Value::Null),
                 &roi_side_channel(&details),
+                &details.get("hw_privilege").cloned().unwrap_or(Value::Null),
             ),
         },
         "refs": refs(dir),
@@ -134,6 +160,7 @@ pub fn build_report(record: &JobRecord, result: &Value, dir: &Path) -> Value {
         .get("hw_summary")
         .cloned()
         .unwrap_or(Value::Null);
+    let hidden = is_hidden(record);
 
     json!({
         "schema_version": REPORT_SCHEMA,
@@ -144,10 +171,11 @@ pub fn build_report(record: &JobRecord, result: &Value, dir: &Path) -> Value {
         "summary": summary_line(record, &details),
         "error": report_error(record, &details),
         "compilation": report_compilation(&compilation, &details),
-        "correctness": report_correctness(&details),
+        "correctness": report_correctness(&details, hidden),
         "performance": report_performance(&details, &summary_metrics, &hw),
-        "available_logs": available_logs(dir),
-        "redacted": false,
+        // 隐藏用例不暴露任何日志入口：原始日志可能打印出 shape / seed。
+        "available_logs": if hidden { json!([]) } else { available_logs(dir) },
+        "redacted": hidden,
     })
 }
 
@@ -265,9 +293,11 @@ fn fingerprint(record: &JobRecord, runtime_ref: Option<&Value>, environment: &Va
         .and_then(|phase| phase.hardware.as_ref())
         .and_then(|hardware| hardware.scope.cluster.clone());
     let context = primary.or_else(|| {
-        request_lane(record).or_else(|| contexts.first().and_then(|entry| {
-            entry.get("id").and_then(Value::as_str).map(str::to_owned)
-        }))
+        request_lane(record).or_else(|| {
+            contexts
+                .first()
+                .and_then(|entry| entry.get("id").and_then(Value::as_str).map(str::to_owned))
+        })
     });
 
     json!({
@@ -297,8 +327,11 @@ fn fingerprint(record: &JobRecord, runtime_ref: Option<&Value>, environment: &Va
             .cloned()
             .unwrap_or(Value::Null),
         "hw_spec": hw_spec(record),
-        "hw_privilege": Value::Null,
-        "hw_roi_gated": false,
+        // 口径三件套如实透出：没有硬件快照时一律 null，
+        // 绝不用 `false` / `null` 冒充"口径已知"，否则 Manager 的 /compare 会把
+        // "没采到"误判成"口径不同"，把两次都不可比的作业说成可比。
+        "hw_privilege": hw_privilege(record),
+        "hw_roi_gated": hw_roi_gated(record),
         "execution_backend": Value::Null,
         // environment.targets 是数组（可能多目标）；指纹只留首个 SoC 标识。
         "soc": environment
@@ -330,17 +363,43 @@ fn request_lane(record: &JobRecord) -> Option<String> {
 /// `hw/2` 表示分簇 + 明确权限口径 + ROI 门控的新测量语义；
 /// 当前只有分簇与权限口径的雏形，因此如实报 `hw/1.5`。
 fn hw_spec(record: &JobRecord) -> Value {
-    match record.evaluation.as_ref().and_then(|phase| phase.hardware.as_ref()) {
+    match record
+        .evaluation
+        .as_ref()
+        .and_then(|phase| phase.hardware.as_ref())
+    {
         Some(_) => json!("hw/1.5"),
         None => Value::Null,
     }
 }
 
-fn latency_block(
-    details: &BTreeMap<String, Value>,
-    samples_key: &str,
-    median_key: &str,
-) -> Value {
+/// 采集权限口径（`root` / `user`）。由 `pipeline::perf` 写进 details 侧信道；
+/// 没有硬件快照时为 null——不同权限能读到的计数器集合不同，不能混榜。
+fn hw_privilege(record: &JobRecord) -> Value {
+    evaluation_details(record)
+        .get("hw_privilege")
+        .cloned()
+        .unwrap_or(Value::Null)
+}
+
+/// ROI 门控是否真的生效。没有硬件快照时为 null（不是 `false`）：
+/// `false` 的含义是"计了数但没门控"，与"根本没采"是两件事。
+fn hw_roi_gated(record: &JobRecord) -> Value {
+    if record
+        .evaluation
+        .as_ref()
+        .and_then(|phase| phase.hardware.as_ref())
+        .is_none()
+    {
+        return Value::Null;
+    }
+    evaluation_details(record)
+        .get("hw_roi_gated")
+        .cloned()
+        .unwrap_or(Value::Null)
+}
+
+fn latency_block(details: &BTreeMap<String, Value>, samples_key: &str, median_key: &str) -> Value {
     let samples: Vec<f64> = details
         .get(samples_key)
         .and_then(Value::as_array)
@@ -420,7 +479,11 @@ fn stats(samples: &[f64]) -> Stats {
         sorted[count / 2]
     };
     let p95_index = ((count as f64 - 1.0) * 0.95).round() as usize;
-    let variance = sorted.iter().map(|value| (value - mean).powi(2)).sum::<f64>() / count as f64;
+    let variance = sorted
+        .iter()
+        .map(|value| (value - mean).powi(2))
+        .sum::<f64>()
+        / count as f64;
     let stddev = variance.sqrt();
     Stats {
         min: Some(sorted[0]),
@@ -488,13 +551,16 @@ fn hw_summary(
     insufficient: &Value,
     physical: &Value,
     roi: &Value,
+    privilege: &Value,
 ) -> Value {
     let Some(hardware) = hardware else {
         return json!({
             "captured": false,
             "primary_cluster": Value::Null,
             "stability_thresholds": {"warning_cv": WARNING_CV, "unstable_cv": UNSTABLE_CV},
-            "roi_gated": false,
+            // 没采到硬件时口径一律 null，而不是 false：
+            // `false` 会让 /compare 与排行榜把"没采"当成"未门控"而同榜。
+            "roi_gated": Value::Null,
             "roi_window_ms": Value::Null,
             "privilege": Value::Null,
             "degradation_reason": "hardware_not_captured",
@@ -505,7 +571,12 @@ fn hw_summary(
         .topology
         .clusters
         .iter()
-        .map(|cluster| (cluster.id.clone(), (cpus_text(&cluster.cpus), cluster.sampled)))
+        .map(|cluster| {
+            (
+                cluster.id.clone(),
+                (cpus_text(&cluster.cpus), cluster.sampled),
+            )
+        })
         .collect();
     let cv_max = hardware.scope.cv_max;
     let stability = stability_of(cv_max, hardware.unstable);
@@ -544,7 +615,7 @@ fn hw_summary(
         // ROI 口径如实透传：门控未触发时 false，并在 degradation_reason 里写明原因。
         "roi_gated": roi.get("gated").and_then(Value::as_bool).unwrap_or(false),
         "roi_window_ms": roi.get("window_ms").cloned().unwrap_or(Value::Null),
-        "privilege": Value::Null,
+        "privilege": privilege,
         "degradation_reason": roi
             .get("degradation")
             .and_then(Value::as_str)
@@ -586,7 +657,8 @@ fn cpus_text(cpus: &[i64]) -> String {
     parts.join(",")
 }
 
-fn stability_of(cv_max: Option<f64>, unstable: bool) -> &'static str {    let Some(cv) = cv_max else {
+fn stability_of(cv_max: Option<f64>, unstable: bool) -> &'static str {
+    let Some(cv) = cv_max else {
         return if unstable { "unstable" } else { "stable" };
     };
     if cv > UNSTABLE_CV {
@@ -663,7 +735,6 @@ fn refs(dir: &Path) -> Value {
             .map(|bytes| rvbench_runtime_interface::sha256_hex(&bytes)),
     })
 }
-
 
 fn available_logs(dir: &Path) -> Value {
     let mut entries = Vec::new();
@@ -748,8 +819,16 @@ fn summary_line(record: &JobRecord, details: &BTreeMap<String, Value>) -> String
                 .and_then(Value::as_array)
                 .map(Vec::len)
                 .unwrap_or(0),
-            if correct == Some(true) { "; correctness PASS" } else { "" },
-            if correct.is_none() { " (correctness not checked)" } else { "" },
+            if correct == Some(true) {
+                "; correctness PASS"
+            } else {
+                ""
+            },
+            if correct.is_none() {
+                " (correctness not checked)"
+            } else {
+                ""
+            },
         ),
         _ => format!(
             "Job {} at stage {}.",
@@ -798,7 +877,9 @@ fn report_error(record: &JobRecord, details: &BTreeMap<String, Value>) -> Value 
     let (eventual_code, hint) = if details.get("correct").and_then(Value::as_bool) == Some(false) {
         (
             "correctness_mismatch",
-            Some("Compare worst_samples[].index against your tiling/mask; the first mismatching coordinate is usually the edge tile."),
+            Some(
+                "Compare worst_samples[].index against your tiling/mask; the first mismatching coordinate is usually the edge tile.",
+            ),
         )
     } else {
         (code, None)
@@ -836,7 +917,10 @@ fn report_error(record: &JobRecord, details: &BTreeMap<String, Value>) -> Value 
     })
 }
 
-fn report_compilation(compilation: &BTreeMap<String, Value>, details: &BTreeMap<String, Value>) -> Value {
+fn report_compilation(
+    compilation: &BTreeMap<String, Value>,
+    details: &BTreeMap<String, Value>,
+) -> Value {
     let environment = compilation.get("environment");
     let compiler = environment
         .and_then(|env| env.get("cc_version"))
@@ -885,7 +969,7 @@ fn report_compilation(compilation: &BTreeMap<String, Value>, details: &BTreeMap<
     })
 }
 
-fn report_correctness(details: &BTreeMap<String, Value>) -> Value {
+fn report_correctness(details: &BTreeMap<String, Value>, hidden: bool) -> Value {
     let correct = details.get("correct").and_then(Value::as_bool);
     if correct.is_none() {
         return Value::Null;
@@ -896,7 +980,13 @@ fn report_correctness(details: &BTreeMap<String, Value>) -> Value {
         "passed": correct,
         "atol": details.get("atol"),
         "rtol": details.get("rtol"),
-        "total_elements": diagnostics.get("total_elements"),
+        // 隐藏用例：total_elements 会暴露 shape 的乘积，worst_samples 的 index 会直接
+        // 指出测试集坐标。保留 passed / mismatch_ratio 这些能判断"是否失败"的事实。
+        "total_elements": if hidden {
+            Value::Null
+        } else {
+            diagnostics.get("total_elements").cloned().unwrap_or(Value::Null)
+        },
         "mismatch_count": diagnostics.get("mismatch_count"),
         "mismatch_ratio": diagnostics.get("mismatch_ratio"),
         "nan_count": diagnostics.get("nan_count"),
@@ -906,18 +996,18 @@ fn report_correctness(details: &BTreeMap<String, Value>) -> Value {
             .cloned()
             .or_else(|| diagnostics.get("max_abs_error").cloned()),
         "max_rel_error": diagnostics.get("max_rel_error"),
-        "worst_samples": diagnostics
-            .get("worst_samples")
-            .cloned()
-            .unwrap_or_else(|| json!([])),
+        "worst_samples": if hidden {
+            json!([])
+        } else {
+            diagnostics
+                .get("worst_samples")
+                .cloned()
+                .unwrap_or_else(|| json!([]))
+        },
     })
 }
 
-fn report_performance(
-    details: &BTreeMap<String, Value>,
-    metrics: &Value,
-    hw: &Value,
-) -> Value {
+fn report_performance(details: &BTreeMap<String, Value>, metrics: &Value, hw: &Value) -> Value {
     let median = details.get("median_ms").and_then(Value::as_f64);
     if median.is_none() && details.get("correct").and_then(Value::as_bool).is_none() {
         return Value::Null;

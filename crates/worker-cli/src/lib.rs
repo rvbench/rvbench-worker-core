@@ -262,7 +262,11 @@ fn trace_command<V: Vendor>(config_path: &Path, command: &TraceCommand) -> Resul
                 !path.contains('/') && !path.contains('\\') && !path.contains(".."),
                 "manifest file path {path} must be a plain file name"
             );
-            if entry.get("contains_user_code").and_then(|flag| flag.as_bool()) == Some(true) {
+            if entry
+                .get("contains_user_code")
+                .and_then(|flag| flag.as_bool())
+                == Some(true)
+            {
                 skipped.push(path.to_string());
                 continue;
             }

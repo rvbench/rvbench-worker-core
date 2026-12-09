@@ -181,3 +181,128 @@ async fn metrics_summary_results_leaderboard_and_ui_are_served() {
     assert_eq!(status, StatusCode::OK);
     assert!(body.to_lowercase().contains("<!doctype html"));
 }
+
+/// 隐藏用例（`attributes.hidden_case=true`）的端到端脱敏边界。
+///
+/// 三条一起钉死，因为任何一条单独通过都可能被绕过：
+/// 1. L1 不带 shape / seed / case（能反推测试集）；
+/// 2. L2 不带 worst_samples / total_elements / 日志入口，但保留能判断"失败"的事实；
+/// 3. L3 原始日志**任何 stage/stream 组合都拿不到**——日志里可能直接打印 shape。
+#[tokio::test]
+async fn hidden_case_withholds_shape_seed_and_logs_but_keeps_the_verdict() {
+    let data = Scratch::new("http-hidden");
+    let worker = build_worker(&data);
+    let executor = worker.executor();
+    let execution = start_execution(&executor);
+    let router = router(executor);
+
+    let mut request = sample_request(JobKind::Correctness);
+    request.attributes =
+        Some(serde_json::from_value(json!({"hidden_case": true})).expect("attributes parse"));
+    let (status, body) = call(&router, "POST", "/jobs", Some(json!({"request": request}))).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let job_id = parse(&body)["job_id"].as_str().unwrap().to_string();
+
+    let (status, body) = call(&router, "GET", &format!("/jobs/{job_id}?wait=5"), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(parse(&body)["state"], "done");
+
+    // 1) L1
+    let (status, body) = call(&router, "GET", &format!("/jobs/{job_id}/result"), None).await;
+    assert_eq!(status, StatusCode::OK);
+    let result = parse(&body);
+    let workload = &result["replay_spec"]["workload"];
+    assert_eq!(workload["redacted"], true);
+    assert_eq!(
+        workload["shape"],
+        json!([]),
+        "隐藏用例的 shape 必须清空，否则能反推测试集"
+    );
+    assert_eq!(workload["seed"], json!(0));
+    assert_eq!(workload["case"], Value::Null);
+    // 公开轴必须保留，否则结果无法归类。
+    assert_eq!(workload["op"], "add");
+    assert_eq!(workload["dtype"], "float32");
+
+    // 2) L2
+    let (status, body) = call(&router, "GET", &format!("/jobs/{job_id}/report"), None).await;
+    assert_eq!(status, StatusCode::OK);
+    let report = parse(&body);
+    assert_eq!(report["redacted"], true);
+    assert_eq!(report["available_logs"], json!([]));
+    if let Some(correctness) = report.get("correctness").filter(|c| !c.is_null()) {
+        assert_eq!(
+            correctness["worst_samples"],
+            json!([]),
+            "worst_samples 的 index 直接指出测试集坐标"
+        );
+        assert_eq!(correctness["total_elements"], Value::Null);
+        // 能判断"是否失败"的事实必须保留，否则脱敏把诊断一起抹掉。
+        assert!(correctness["passed"].is_boolean());
+    }
+
+    // 3) L3：任何阶段、任何流都拿不到。
+    for stage in ["build", "smoke", "measure", "observe"] {
+        for stream in ["stdout", "stderr", "combined"] {
+            let (status, body) = call(
+                &router,
+                "GET",
+                &format!("/jobs/{job_id}/logs?stage={stage}&stream={stream}"),
+                None,
+            )
+            .await;
+            assert_eq!(
+                status,
+                StatusCode::FORBIDDEN,
+                "隐藏用例的 {stage}/{stream} 日志必须被拒（实际 {status}: {body}）"
+            );
+        }
+    }
+    // 不带 query 的默认路径同样被拒。
+    let (status, _) = call(&router, "GET", &format!("/jobs/{job_id}/logs"), None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    execution.abort();
+}
+
+/// 对照组：不声明 `hidden_case` 的作业必须保留完整可复现信息与日志。
+/// 没有这条，脱敏判据写反了（比如把公开作业也清空）也会"测试全绿"。
+#[tokio::test]
+async fn public_case_keeps_shape_seed_and_logs() {
+    let data = Scratch::new("http-public");
+    let worker = build_worker(&data);
+    let executor = worker.executor();
+    let execution = start_execution(&executor);
+    let router = router(executor);
+
+    let request = sample_request(JobKind::Correctness);
+    let (status, body) = call(&router, "POST", "/jobs", Some(json!({"request": request}))).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let job_id = parse(&body)["job_id"].as_str().unwrap().to_string();
+    let (status, _) = call(&router, "GET", &format!("/jobs/{job_id}?wait=5"), None).await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, body) = call(&router, "GET", &format!("/jobs/{job_id}/result"), None).await;
+    assert_eq!(status, StatusCode::OK);
+    let result = parse(&body);
+    let workload = &result["replay_spec"]["workload"];
+    assert_eq!(workload["redacted"], false);
+    assert_eq!(workload["shape"], json!([128]), "公开作业的 shape 必须保留");
+    assert!(workload["seed"].is_i64());
+
+    // 公开作业的 build 日志必须读得到（404 只说明这个测试没造出该阶段，不允许 403）。
+    let (status, _) = call(
+        &router,
+        "GET",
+        &format!("/jobs/{job_id}/logs?stage=build&stream=combined"),
+        None,
+    )
+    .await;
+    assert_ne!(
+        status,
+        StatusCode::FORBIDDEN,
+        "公开作业绝不能被脱敏判据误伤"
+    );
+
+    execution.abort();
+}

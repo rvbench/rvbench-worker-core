@@ -607,6 +607,18 @@ async fn job_logs(
     Path(id): Path<String>,
     Query(query): Query<LogsQuery>,
 ) -> Result<Json<Value>, ApiError> {
+    // 隐藏用例的原始日志可能打印出 shape / seed：不提供任何读取入口。
+    // 走与 L1/L2 同一套判据（`attributes.hidden_case`），不另立规则。
+    let record = worker.record(&id).await?;
+    if crate::feedback::is_hidden_request(&record.request) {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            format!(
+                "job {id} is a hidden case; stage logs are withheld \
+                 (L2 report still reports pass/fail and mismatch_ratio)"
+            ),
+        ));
+    }
     let dir = job_dir(&worker, &id)?.join("logs");
     let stage = query.stage.unwrap_or_else(|| "build".to_string());
     let stream = query.stream.unwrap_or_else(|| "combined".to_string());

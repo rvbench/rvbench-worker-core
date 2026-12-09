@@ -51,7 +51,8 @@ use crate::config::{EngineConfig, HwConfig};
 // 这样"编译失败"仍然能看到第一处 error，"进程被杀"也能看到最后一行栈。
 
 /// build 日志上限 1 MiB。
-const BUILD_LOG_CAP: usize = 1024 * 1024;/// 运行期阶段日志上限 256 KiB。
+const BUILD_LOG_CAP: usize = 1024 * 1024;
+/// 运行期阶段日志上限 256 KiB。
 const STAGE_LOG_CAP: usize = 256 * 1024;
 
 /// 把一段输出按上限截断成"头 + 截断标记 + 尾"。
@@ -1000,18 +1001,21 @@ impl Pipeline {
 
     /// 单遍测量（correctness / 兼容路径）。
     fn measure_single(&self, built: &BuiltJob, stage: &str) -> Result<PhaseResult, JobFailure> {
-        let run = self.run_stage(built, built.request.kind.clone(), &built.invocation_env, stage)?;
+        let run = self.run_stage(
+            built,
+            built.request.kind.clone(),
+            &built.invocation_env,
+            stage,
+        )?;
         if !run.validated.correct {
-            let mut phase =
-                rvbench_runtime_interface::phase(run.validated.value, Vec::new()).map_err(
-                    |error| {
-                        JobFailure::run(
-                            RunFailureKind::Internal,
-                            "measure-phase",
-                            json!({"error": error.to_string()}),
-                        )
-                    },
-                )?;
+            let mut phase = rvbench_runtime_interface::phase(run.validated.value, Vec::new())
+                .map_err(|error| {
+                    JobFailure::run(
+                        RunFailureKind::Internal,
+                        "measure-phase",
+                        json!({"error": error.to_string()}),
+                    )
+                })?;
             phase.status = PhaseStatus::Failed;
             phase.details.additional_properties.insert(
                 "failure".into(),
@@ -1041,16 +1045,14 @@ impl Pipeline {
         let pass1 = self.run_stage(built, JobKind::Performance, &pass1_env, "measure")?;
         if !pass1.validated.correct {
             // 老 harness 没有 skip 语义时，Pass 1 会真的做比较；判错就地结束，不空跑 Pass 2。
-            let mut phase =
-                rvbench_runtime_interface::phase(pass1.validated.value, Vec::new()).map_err(
-                    |error| {
-                        JobFailure::run(
-                            RunFailureKind::Internal,
-                            "measure-phase",
-                            json!({"error": error.to_string()}),
-                        )
-                    },
-                )?;
+            let mut phase = rvbench_runtime_interface::phase(pass1.validated.value, Vec::new())
+                .map_err(|error| {
+                    JobFailure::run(
+                        RunFailureKind::Internal,
+                        "measure-phase",
+                        json!({"error": error.to_string()}),
+                    )
+                })?;
             phase.status = PhaseStatus::Failed;
             phase.details.additional_properties.insert(
                 "failure".into(),
@@ -1230,10 +1232,21 @@ impl Pipeline {
                     .details
                     .additional_properties
                     .insert("hw_roi_gated".into(), Value::Bool(capture.roi_gated));
+                // 权限口径：与 L4 trace-manifest 用同一实现，避免两处口径漂移。
+                phase.details.additional_properties.insert(
+                    "hw_privilege".into(),
+                    Value::String(crate::trace::privilege().to_string()),
+                );
+                // 计数器规格：排行榜按它锁口径，跨 spec 的 IPC 不可比。
+                // 缺失时 Manager 的 hw_context 永远是 None，口径锁形同虚设。
                 phase
                     .details
                     .additional_properties
-                    .insert("hw_roi_requested".into(), Value::Bool(capture.roi_requested));
+                    .insert("hw_spec".into(), Value::String("hw/1.5".to_string()));
+                phase.details.additional_properties.insert(
+                    "hw_roi_requested".into(),
+                    Value::Bool(capture.roi_requested),
+                );
                 if let Some(window) = capture.roi_window_ms {
                     phase
                         .details
@@ -1249,7 +1262,11 @@ impl Pipeline {
                 // L4 trace 包：只在 ROI 门控真的生效时落盘（默认不生成）。
                 // 失败只影响 trace 自身，绝不影响作业结论。
                 let _ = crate::trace::write_trace(
-                    &built.dir.file_name().map(|name| name.to_string_lossy().to_string()).unwrap_or_default(),
+                    &built
+                        .dir
+                        .file_name()
+                        .map(|name| name.to_string_lossy().to_string())
+                        .unwrap_or_default(),
                     "",
                     &built.dir,
                     Some(&metrics),

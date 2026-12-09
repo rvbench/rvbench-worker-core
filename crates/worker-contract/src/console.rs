@@ -223,7 +223,10 @@ impl Console {
                         .entry((cluster.clone(), runtime.clone(), outcome.into()))
                         .or_default() += 1;
                     if let Some(seconds) = duration_s {
-                        hw_duration.entry(cluster.clone()).or_default().push(seconds);
+                        hw_duration
+                            .entry(cluster.clone())
+                            .or_default()
+                            .push(seconds);
                     }
                 }
                 if hardware.unstable {
@@ -425,14 +428,36 @@ impl Console {
             sample(
                 &mut v.metrics,
                 "rvbench_worker_hw_capture_total",
-                &format!("{base}cluster=\"{}\",runtime=\"{}\",outcome=\"{}\"", escape(&cluster), escape(&runtime), escape(&outcome)),
+                &format!(
+                    "{base}cluster=\"{}\",runtime=\"{}\",outcome=\"{}\"",
+                    escape(&cluster),
+                    escape(&runtime),
+                    escape(&outcome)
+                ),
                 n as f64,
             );
         }
         for (cluster, values) in hw_duration {
             let labels = format!("{base}cluster=\"{}\"", escape(&cluster));
-            for le in [0.01, 0.05, 0.1, 0.5, 1., 5., 10., 30., 60., 300., 1800., f64::INFINITY] {
-                let bucket = if le.is_infinite() { "+Inf".into() } else { le.to_string() };
+            for le in [
+                0.01,
+                0.05,
+                0.1,
+                0.5,
+                1.,
+                5.,
+                10.,
+                30.,
+                60.,
+                300.,
+                1800.,
+                f64::INFINITY,
+            ] {
+                let bucket = if le.is_infinite() {
+                    "+Inf".into()
+                } else {
+                    le.to_string()
+                };
                 sample(
                     &mut v.metrics,
                     "rvbench_worker_hw_capture_duration_seconds_bucket",
@@ -457,7 +482,11 @@ impl Console {
             sample(
                 &mut v.metrics,
                 "rvbench_worker_hw_counter_supported",
-                &format!("{base}name=\"{}\",cluster=\"{}\"", escape(&name), escape(&cluster)),
+                &format!(
+                    "{base}name=\"{}\",cluster=\"{}\"",
+                    escape(&name),
+                    escape(&cluster)
+                ),
                 supported as f64,
             );
         }

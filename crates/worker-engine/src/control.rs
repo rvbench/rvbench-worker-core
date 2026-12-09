@@ -13,7 +13,8 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 use rvbench_worker_contract::{
-    Ack, ApiError, Assignment, DeliveryMode, WorkerRegistration, WorkerSubmission, digest, validate,
+    Ack, ApiError, Assignment, DeliveryMode, WorkerRegistration, WorkerSubmission, digest, seconds,
+    validate,
 };
 use serde_json::{Value, json};
 
@@ -331,6 +332,14 @@ impl Control {
             return Ok(());
         }
         let assignment: Assignment = response.error_for_status()?.json().await?;
+        // 过期回执必须清掉：Manager 对同一 request_id 缓存了 assignment 快照，
+        // 快照里的 expires_at 是首次派发时写的。回执不清就会一直重放同一份死快照，
+        // worker 永远进不去、Manager 那个 grant 也永远不回收——整个槽位卡死。
+        // 清掉后下一拍用新 request_id，Manager 会回收旧 grant 并重新派发。
+        if assignment.expires_at < seconds() {
+            self.executor.clear_claim().await.map_err(api_error)?;
+            return Ok(());
+        }
         // 网络 / admission 失败都保留回执，下一次 tick 重试同一份。
         self.executor
             .admit_claimed(WorkerSubmission {

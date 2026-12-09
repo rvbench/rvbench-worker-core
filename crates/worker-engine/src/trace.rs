@@ -232,7 +232,10 @@ fn freq_dropped(before: &Value, after: &Value) -> Value {
 }
 
 /// `perf_event_paranoid` 决定能不能读到内核态计数：读不到就如实报 `user`。
-fn privilege() -> &'static str {
+///
+/// `pub` 是因为 L1 指纹的 `hw_privilege` 要用同一个口径：两处各写一份，
+/// 迟早会在"权限变了但只有一处更新"时把不同口径的数据放进同一张榜。
+pub fn privilege() -> &'static str {
     match std::fs::read_to_string("/proc/sys/kernel/perf_event_paranoid") {
         Ok(text) => match text.trim().parse::<i32>() {
             // <=0 才能读内核态；K3 默认 2，只有用户态。
@@ -284,7 +287,11 @@ fn physical_clusters(physical: &Value) -> Vec<Value> {
 
 fn stability_of(hardware: &HardwareMetrics) -> &'static str {
     let Some(cv) = hardware.scope.cv_max else {
-        return if hardware.unstable { "unstable" } else { "stable" };
+        return if hardware.unstable {
+            "unstable"
+        } else {
+            "stable"
+        };
     };
     if cv > 0.10 {
         "unstable"
