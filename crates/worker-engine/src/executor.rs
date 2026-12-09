@@ -859,7 +859,6 @@ fn execute_one(
             .entry("environment".into())
             .or_insert_with(|| environment.clone());
     }
-    crate::feedback::write_artifacts(&record, &dir, &environment);
     // evaluation.json 由 **worker** 写（runtime 禁止写，FINAL §5.1/§5.7）。
     if let Some(evaluation) = &record.evaluation {
         let payload = if func_job {
@@ -871,6 +870,31 @@ fn execute_one(
             let _ = std::fs::write(dir.join("evaluation.json"), bytes);
         }
     }
+    // 评测阶段的证据必须声明成 phase artifacts。
+    //
+    // 契约只要求 `PhaseResult.artifacts` 是数组（可以为空），但 Manager 的终态门额外要求
+    // non-func 作业的 evaluator 阶段带证据文件。worker 以前一律传 `Vec::new()`，于是终态
+    // 事件被 400 拒收：Manager 永远停在 queued 并重派 attempt，worker 侧撞 `job_id
+    // collision`，整条链路死锁。这里把已经落盘的证据如实声明出来，不新增任何文件。
+    if let Some(evaluation) = record.evaluation.as_mut() {
+        for name in [
+            "evaluation.json",
+            "smoke.json",
+            "logs/measure.stdout.log",
+            "logs/measure.stderr.log",
+            "logs/observe.stdout.log",
+            "logs/observe.stderr.log",
+        ] {
+            if evaluation.artifacts.iter().any(|known| known.path == name) {
+                continue;
+            }
+            if let Ok(found) = artifact(&dir, name) {
+                evaluation.artifacts.push(found);
+            }
+        }
+    }
+    // L1 / L2 落盘放在证据声明之后：result.json / report.json 要看得见这份证据清单。
+    crate::feedback::write_artifacts(&record, &dir, &environment);
     let stderr = std::fs::read_to_string(dir.join("last-stderr.log")).unwrap_or_default();
     record.logs = tail_chars(&stderr, stderr_tail_chars);
     record.finished_at = Some(now());

@@ -132,6 +132,15 @@ async fn jobs_roundtrip_from_submit_to_done() {
     assert_eq!(done["state"], "done");
     assert_eq!(done["evaluation"]["details"]["correct"], true);
     assert_eq!(done["worker_id"], support::WORKER_ID);
+    // 评测阶段必须声明证据文件：Manager 的终态门要求 non-func 作业的 evaluator 阶段
+    // 带 artifacts，否则终态事件被 400 拒收，作业永远停在 queued 并被反复重派。
+    let evaluation_artifacts = done["evaluation"]["artifacts"].as_array().unwrap();
+    assert!(
+        evaluation_artifacts
+            .iter()
+            .any(|artifact| artifact["path"] == "evaluation.json"),
+        "evaluation phase must declare its evidence artifacts: {evaluation_artifacts:?}"
+    );
 
     let (status, body) = call(&router, "GET", "/jobs", None).await;
     assert_eq!(status, StatusCode::OK);
