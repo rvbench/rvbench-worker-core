@@ -473,7 +473,7 @@ fn stats(samples: &[f64]) -> Stats {
     sorted.sort_by(|left, right| left.partial_cmp(right).unwrap_or(std::cmp::Ordering::Equal));
     let count = sorted.len();
     let mean = sorted.iter().sum::<f64>() / count as f64;
-    let median = if count % 2 == 0 {
+    let median = if count.is_multiple_of(2) {
         (sorted[count / 2 - 1] + sorted[count / 2]) / 2.0
     } else {
         sorted[count / 2]
