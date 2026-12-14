@@ -97,6 +97,7 @@ mod tests {
             &self,
             _host: &dyn CommandHost,
             _dir: &Path,
+            _install: Option<&Install>,
             _deadline: Deadline,
         ) -> Result<Probe, RuntimeFailure> {
             unreachable!("the registry never probes")
@@ -107,6 +108,7 @@ mod tests {
             _host: &dyn CommandHost,
             _dir: &Path,
             _install: &Install,
+            _deadline: Deadline,
         ) -> Result<Build, RuntimeFailure> {
             unreachable!("the registry never builds")
         }
@@ -193,8 +195,11 @@ mod tests {
             let _: &str = provider.id();
             let _: &str = provider.version();
             let _: &[Requirement] = provider.requirements();
-            let _: Result<Probe, RuntimeFailure> = provider.probe(host, dir, deadline);
-            let _: Result<Build, RuntimeFailure> = provider.build(request, host, dir, install);
+            let _: Result<Probe, RuntimeFailure> =
+                provider.probe(host, dir, Some(install), deadline);
+            let _: Result<Probe, RuntimeFailure> = provider.probe(host, dir, None, deadline);
+            let _: Result<Build, RuntimeFailure> =
+                provider.build(request, host, dir, install, deadline);
         }
     }
 }

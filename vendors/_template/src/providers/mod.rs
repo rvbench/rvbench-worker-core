@@ -74,9 +74,21 @@ impl RuntimeProvider for ExampleProvider {
         &self,
         _host: &dyn CommandHost,
         _dir: &Path,
+        install: Option<&Install>,
         _deadline: Deadline,
     ) -> Result<Probe, RuntimeFailure> {
         let mut runtime = self.unavailable();
+        if install.is_none() {
+            return Ok(Probe {
+                runtime,
+                details: json!({
+                    "ready": false,
+                    "reason": "env-missing",
+                    "backend": "example-backend",
+                    "status": "not-ready"
+                }),
+            });
+        }
         runtime.ready = true;
         runtime.ops = vec!["add".to_string()];
         runtime.dtypes = vec![RuntimeDeclDtypesItem::Float32];
@@ -97,6 +109,7 @@ impl RuntimeProvider for ExampleProvider {
         _host: &dyn CommandHost,
         _dir: &Path,
         _install: &Install,
+        _deadline: Deadline,
     ) -> Result<Build, RuntimeFailure> {
         // 模板不伪造构建证据：真实 provider 在这里写 program.json + compile-manifest.json
         // （见 runtime-spine-runtime 的 runtime-host/R06）。

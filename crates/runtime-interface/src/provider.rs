@@ -331,24 +331,30 @@ pub trait RuntimeProvider: Send + Sync {
 
     /// 工具链自检（禁止执行候选；预算 ≤20s）。
     ///
+    /// `install` 由 engine 经 `discover_installs` 发现后传入：`None` 表示当前部署未发现该
+    /// runtime 的 `env.json`，provider 应返回自定义的不可用声明
+    /// `Ok(Probe { runtime: unavailable_decl, details })`（`runtime.ready == false`），
+    /// 避免在 provider 内部重复扫描 `envs_root` 或丢失自定义 `unavailable_decl()`（D-04）。
     /// env 缺失 / 工具链不可用是可预期状态：返回
     /// `Ok(Probe { runtime.ready: false, details.reason })`，`Err` 只给内部错误（INTERFACES §7.3）。
     fn probe(
         &self,
         host: &dyn CommandHost,
         dir: &Path,
+        install: Option<&Install>,
         deadline: Deadline,
     ) -> Result<Probe, RuntimeFailure>;
 
     /// 构建：产出 program.json + compile-manifest.json + artifacts（禁止执行候选/测量）。
     ///
-    /// build 预算 = `min(job.timeout, 300s)`，由 engine 折算成 deadline 传入。
+    /// build 预算 = `min(job.timeout, 300s)`，由 engine 折算成 `deadline` 传入。
     fn build(
         &self,
         request: &JobRequest,
         host: &dyn CommandHost,
         dir: &Path,
         install: &Install,
+        deadline: Deadline,
     ) -> Result<Build, RuntimeFailure>;
 
     /// probe 失败时仍然声明的身份：有 id / version / source_kinds，ready=false。
