@@ -2,7 +2,7 @@
 
 rvbench 的共享 wire 合同 crate。它是跨服务边界的唯一事实来源，负责：
 
-- **OpenAPI 副本**：`openapi.json` 是主仓 [`rvbench/contracts/openapi.json`](https://github.com/rvbench/rvbench/blob/main/contracts/openapi.json) 的发布副本，定义全部 wire 模型，`SPEC` 常量在编译期嵌入。
+- **OpenAPI 正本（SSOT）**：`openapi.json` 是控制面 wire 模型的唯一正本（`1.5.0`），`SPEC` 常量在编译期嵌入；`rvbench/contracts/api/openapi.json` 与 `rvbench-cli/contracts/api/openapi.json` 均为只读镜像，`rvbench-official-manager/contract/openapi.yaml` 通过 raw URL `$ref` 直接引用本文件。
 - **生成类型**：`generated/types.rs` 由 `openapi-to-rust` 从 `openapi.json` 生成，禁止手改。
 - **JSON Schema 校验**：`validate` / `decode` 按 schema 名称校验任意 JSON 值。
 - **canonical JSON / SHA-256**：`json` 模块提供稳定序列化与摘要（`digest`、`spec_digest`）。
@@ -14,19 +14,19 @@ rvbench 的共享 wire 合同 crate。它是跨服务边界的唯一事实来源
 
 ## 变更流程
 
-正本在主仓 `rvbench` 的 `contracts/openapi.json`；本 crate 只消费，不发起变更。
+唯一正本在本 crate 的 `crates/worker-contract/openapi.json`（alpha 冻结拍板 U1）；任何 wire 变更必须先落在本文件，再单向同步至下游只读镜像。
 
 ```sh
-# 主仓
-$EDITOR contracts/openapi.json
-python tools/sync_contract.py          # 单向同步到本 crate 的 openapi.json
-
-# 本仓
+# 1. 本仓改唯一正本
+$EDITOR crates/worker-contract/openapi.json
 openapi-to-rust generate -c crates/worker-contract/codegen.toml
 cargo test -p rvbench-worker-contract
+
+# 2. 单向同步只读镜像到主仓与 CLI
+python ../rvbench/tools/sync_contract.py
 ```
 
-> 生成物禁止手改；`openapi.json` 同样不手改——它是副本，任何 wire 变更都必须先落到主仓正本。
+> `generated/types.rs` 原则上由 `openapi-to-rust` 生成（当前 `JobRequest.runtime` 的 `Option<RuntimeRef>` 兼容层除外，见 alpha 冻结稿 U7）；
 > 改动 wire 后，下游（worker / manager / cli）必须同步升 rev，并重跑 `cargo test`。
 
 ## 下游

@@ -5,7 +5,10 @@
 //! - 新芯片值（`zhihe-a210` / `sophgo-sg2044` / `spacemit-k5`）直接通过新 schema，加芯片零 wire 改动；
 //! - 非法值（空串 / 大写 / 空格 / 前导连字符 / 超长）由 schema `pattern` 拒绝。
 
-use rvbench_worker_contract::{BackendId, HISTORICAL_K1, HISTORICAL_K3, JobRequest, validate};
+use rvbench_worker_contract::{
+    BackendId, ClaimView, HISTORICAL_K1, HISTORICAL_K3, JobRequest, WorkerClaimRequest,
+    WorkerRegistration, WorkerRegistrationProtocolVersion, protocol_version, validate,
+};
 use serde_json::{Value, json};
 
 fn request_with_backend(backend: &str) -> Value {
@@ -88,4 +91,93 @@ fn worker_registration_accepts_an_open_backend_too() {
     let mut worker: Value = serde_json::from_str(include_str!("../examples/worker.json")).unwrap();
     worker["backend"] = json!("zhihe-a210");
     validate("WorkerRegistration", &worker).expect("new vendor backend must register");
+}
+
+#[test]
+fn worker_claim_request_and_claim_view_accept_open_backend_ids() {
+    // ADR 0001 / U5：WorkerClaimRequest 与 ClaimView 共用 BackendId，不再写死 k1/k3。
+    for backend in [HISTORICAL_K1, HISTORICAL_K3, "zhihe-a210", "sophgo-sg2044"] {
+        let req = json!({
+            "worker_id": "worker-new-1",
+            "board_id": "BOARD-NEW-1",
+            "backend": backend,
+            "kinds": ["func", "performance"]
+        });
+        validate("WorkerClaimRequest", &req)
+            .unwrap_or_else(|e| panic!("WorkerClaimRequest {backend} must pass: {e}"));
+        let parsed_req: WorkerClaimRequest = serde_json::from_value(req).unwrap();
+        assert_eq!(parsed_req.backend, backend);
+
+        let view = json!({
+            "code": "ABCD-2345",
+            "worker_id": "worker-new-1",
+            "board_id": "BOARD-NEW-1",
+            "backend": backend,
+            "kinds": ["func", "performance"],
+            "status": "pending",
+            "requested_at": "2026-12-14T10:00:00Z",
+            "expires_at": "2026-12-14T10:15:00Z"
+        });
+        validate("ClaimView", &view)
+            .unwrap_or_else(|e| panic!("ClaimView {backend} must pass: {e}"));
+        let parsed_view: ClaimView = serde_json::from_value(view).unwrap();
+        assert_eq!(parsed_view.backend, backend);
+    }
+
+    for bad in ["", "K3", "-bad", "bad_id"] {
+        let req = json!({
+            "worker_id": "worker-new-1",
+            "board_id": "BOARD-NEW-1",
+            "backend": bad,
+            "kinds": ["func"]
+        });
+        assert!(
+            validate("WorkerClaimRequest", &req).is_err(),
+            "WorkerClaimRequest must reject invalid backend {bad:?}"
+        );
+
+        let view = json!({
+            "code": "ABCD-2345",
+            "worker_id": "worker-new-1",
+            "board_id": "BOARD-NEW-1",
+            "backend": bad,
+            "kinds": ["func"],
+            "status": "pending",
+            "requested_at": "2026-12-14T10:00:00Z",
+            "expires_at": "2026-12-14T10:15:00Z"
+        });
+        assert!(
+            validate("ClaimView", &view).is_err(),
+            "ClaimView must reject invalid backend {bad:?}"
+        );
+    }
+}
+
+#[test]
+fn worker_registration_protocol_version_accepts_1_0_0_and_1_5_0() {
+    // U3：放宽 WorkerRegistration.protocol_version，同时兼容旧节点 1.0.0 与当前 wire 1.5.0。
+    assert_eq!(protocol_version(), "1.5.0");
+    for (ver, expected) in [
+        ("1.0.0", WorkerRegistrationProtocolVersion::Variant100),
+        ("1.5.0", WorkerRegistrationProtocolVersion::Variant150),
+    ] {
+        let mut worker: Value =
+            serde_json::from_str(include_str!("../examples/worker.json")).unwrap();
+        worker["protocol_version"] = json!(ver);
+        validate("WorkerRegistration", &worker)
+            .unwrap_or_else(|e| panic!("WorkerRegistration protocol_version={ver} must pass: {e}"));
+        let parsed: WorkerRegistration = serde_json::from_value(worker).unwrap();
+        assert_eq!(parsed.protocol_version, expected);
+        assert_eq!(parsed.protocol_version.as_str(), ver);
+    }
+
+    for bad in ["", "0.9.0", "2.0.0", "1.5"] {
+        let mut worker: Value =
+            serde_json::from_str(include_str!("../examples/worker.json")).unwrap();
+        worker["protocol_version"] = json!(bad);
+        assert!(
+            validate("WorkerRegistration", &worker).is_err(),
+            "WorkerRegistration must reject protocol_version={bad:?}"
+        );
+    }
 }

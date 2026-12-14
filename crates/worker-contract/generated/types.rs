@@ -100,7 +100,7 @@ pub struct OwnerRef {
 }
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct WorkerClaimRequest {
-    pub backend: WorkerClaimRequestBackend,
+    pub backend: BackendId,
     ///Constraint: minLength=1, maxLength=64
     pub board_id: String,
     ///与 WorkerRegistration.environment 同形，供确认页展示
@@ -146,32 +146,6 @@ pub struct WorkerClaimRequestEnvironment {
     /// Additional properties not explicitly defined in the schema
     #[serde(flatten)]
     pub additional_properties: std::collections::BTreeMap<String, serde_json::Value>,
-}
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, Default)]
-pub enum WorkerClaimRequestBackend {
-    #[default]
-    #[serde(rename = "k1")]
-    K1,
-    #[serde(rename = "k3")]
-    K3,
-}
-impl WorkerClaimRequestBackend {
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            Self::K1 => "k1",
-            Self::K3 => "k3",
-        }
-    }
-}
-impl ::std::fmt::Display for WorkerClaimRequestBackend {
-    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
-impl AsRef<str> for WorkerClaimRequestBackend {
-    fn as_ref(&self) -> &str {
-        self.as_str()
-    }
 }
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct WorkerClaimPoll {
@@ -465,11 +439,14 @@ pub enum WorkerRegistrationProtocolVersion {
     #[default]
     #[serde(rename = "1.0.0")]
     Variant100,
+    #[serde(rename = "1.5.0")]
+    Variant150,
 }
 impl WorkerRegistrationProtocolVersion {
     pub fn as_str(&self) -> &'static str {
         match self {
             Self::Variant100 => "1.0.0",
+            Self::Variant150 => "1.5.0",
         }
     }
 }
@@ -1697,7 +1674,7 @@ impl AsRef<str> for CollectionHealthStatus {
 }
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct ClaimView {
-    pub backend: ClaimViewBackend,
+    pub backend: BackendId,
     pub board_id: String,
     pub code: ClaimCode,
     pub expires_at: String,
@@ -1769,32 +1746,6 @@ impl ::std::fmt::Display for ClaimViewKindsItem {
     }
 }
 impl AsRef<str> for ClaimViewKindsItem {
-    fn as_ref(&self) -> &str {
-        self.as_str()
-    }
-}
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, Default)]
-pub enum ClaimViewBackend {
-    #[default]
-    #[serde(rename = "k1")]
-    K1,
-    #[serde(rename = "k3")]
-    K3,
-}
-impl ClaimViewBackend {
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            Self::K1 => "k1",
-            Self::K3 => "k3",
-        }
-    }
-}
-impl ::std::fmt::Display for ClaimViewBackend {
-    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
-impl AsRef<str> for ClaimViewBackend {
     fn as_ref(&self) -> &str {
         self.as_str()
     }

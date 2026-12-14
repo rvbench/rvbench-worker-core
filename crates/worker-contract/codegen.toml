@@ -1,5 +1,5 @@
 [generator]
-# openapi.json 是主仓 rvbench/contracts/openapi.json 的发布副本，用 tools/sync_contract.py 同步。
+# openapi.json 是控制面 wire 契约的唯一正本（SSOT）；下游镜像由 ../rvbench/tools/sync_contract.py 单向同步。
 spec_path = "openapi.json"
 output_dir = "generated"
 module_name = "rvbench_worker_core"
