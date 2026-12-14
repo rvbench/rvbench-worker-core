@@ -143,6 +143,8 @@ pub struct AffinityPlan {
     /// `taskset -c` 的 CPU 串；`None` = 不绑核。
     pub cpus: Option<String>,
     /// 是否写 `/proc/set_ai_thread`。
+    ///
+    /// K3 专有字段：`v0.1.0-alpha` 保留以兼容现有 K3 绑核实现，待 `v0.2.0` 泛型化（metal D5）。
     pub ai_thread: bool,
 }
 
@@ -151,50 +153,6 @@ pub trait Affinity: Send + Sync {
     fn plan(&self, request: &AffinityRequest<'_>) -> AffinityPlan;
     /// 把计划落到 `std::process::Command` 上（追加 `taskset` / `bash -c` 前缀）。
     fn apply(&self, command: &mut Command, plan: &AffinityPlan);
-}
-
-/// ``CommandHost`` 的可组合包装：厂家想额外做 cgroup / env / wrapper 时不必替换整个 `Metal`。
-pub struct WithAffinity<M: ?Sized> {
-    inner: Box<M>,
-    affinity: Box<dyn Affinity>,
-    /// 板级环境变量（旧 worker 的 `Hardware::environment`）。
-    environment: BTreeMap<String, String>,
-}
-
-impl<M: ?Sized> WithAffinity<M> {
-    pub fn new(inner: Box<M>, affinity: Box<dyn Affinity>) -> Self {
-        Self {
-            inner,
-            affinity,
-            environment: BTreeMap::new(),
-        }
-    }
-
-    pub fn with_environment(mut self, environment: BTreeMap<String, String>) -> Self {
-        self.environment = environment;
-        self
-    }
-
-    /// 组合里的内层 host（`Box<dyn Metal>` 之类的胖指针）。
-    pub fn inner(&self) -> &M {
-        &self.inner
-    }
-
-    /// 组合里的绑核策略。
-    pub fn affinity(&self) -> &dyn Affinity {
-        self.affinity.as_ref()
-    }
-
-    /// 板级环境变量。
-    pub fn environment(&self) -> &BTreeMap<String, String> {
-        &self.environment
-    }
-}
-
-/// 某厂家有额外机器事实（固件版本、NUMA、加速器句柄）时的扩展 trait。
-/// engine 只需要在组装 `HostFacts` 时调用一次；不要新增 trait 方法。
-pub trait MetalExt {
-    fn ext(&self) -> Option<&dyn std::any::Any>;
 }
 
 /// 机器事实接口。`Metal` 是 `CommandHost` 的超集：能跑命令，才能谈采集。
@@ -210,48 +168,6 @@ pub trait Metal: CommandHost {
     ) -> Result<crate::capture::Capture>;
     /// kernel / arch / perf version / extra。
     fn facts(&self) -> HostFacts;
-}
-impl<M: CommandHost + ?Sized> WithAffinity<M> {
-    /// 把板级环境合并进 runtime 自己的 env：板级在前，runtime 覆盖同名键。
-    pub fn merged_run_captured(
-        &self,
-        invocation: &Invocation<'_>,
-        limits: OutputLimits,
-    ) -> Result<ProcessOutput> {
-        if self.environment.is_empty() {
-            return self.inner.run_captured(invocation, limits);
-        }
-        let mut env: Vec<(String, String)> = self
-            .environment
-            .iter()
-            .map(|(key, value)| (key.clone(), value.clone()))
-            .collect();
-        env.extend(invocation.env.iter().cloned());
-        let merged = Invocation {
-            program: invocation.program,
-            args: invocation.args,
-            dir: invocation.dir,
-            timeout: invocation.timeout,
-            env: &env,
-        };
-        self.inner.run_captured(&merged, limits)
-    }
-
-    /// 合并板级环境后的兼容门面（[`CommandHost::run`] 语义）。
-    pub fn merged_run(&self, invocation: &Invocation<'_>) -> Result<String> {
-        let output = self.merged_run_captured(invocation, OutputLimits::default())?;
-        checked_stdout(invocation, output)
-    }
-}
-
-impl<M: CommandHost + ?Sized> CommandHost for WithAffinity<M> {
-    fn run_captured(
-        &self,
-        invocation: &Invocation<'_>,
-        limits: OutputLimits,
-    ) -> Result<ProcessOutput> {
-        self.merged_run_captured(invocation, limits)
-    }
 }
 
 #[cfg(test)]
@@ -293,15 +209,6 @@ mod tests {
         }
     }
 
-    struct FixedAffinity;
-
-    impl Affinity for FixedAffinity {
-        fn plan(&self, _request: &AffinityRequest<'_>) -> AffinityPlan {
-            AffinityPlan::default()
-        }
-        fn apply(&self, _command: &mut Command, _plan: &AffinityPlan) {}
-    }
-
     fn invocation<'a>(program: &'a str, env: &'a [(String, String)]) -> Invocation<'a> {
         Invocation {
             program,
@@ -325,38 +232,24 @@ mod tests {
     }
 
     #[test]
-    fn with_affinity_merges_board_env_and_delegates_run_captured() {
-        let host = EchoHost::new(0, false);
-        let board: BTreeMap<String, String> = [("BOARD".to_string(), "1".to_string())]
-            .into_iter()
-            .collect();
-        let composed =
-            WithAffinity::new(Box::new(host), Box::new(FixedAffinity)).with_environment(board);
+    fn the_run_facade_turns_exit_codes_and_timeouts_into_errors() {
+        let ok = EchoHost::new(0, false);
         let runtime = [("RUNTIME".to_string(), "2".to_string())];
-        let output = composed
+        let output = ok
             .run(&invocation("tool", &runtime))
             .expect("exit 0 => stdout");
         assert_eq!(output, "captured");
-        let envs = composed.inner().envs.lock().expect("env log").clone();
         assert_eq!(
-            envs,
-            vec![vec![
-                ("BOARD".to_string(), "1".to_string()),
-                ("RUNTIME".to_string(), "2".to_string()),
-            ]],
-            "board env first, runtime env can override the same key"
+            *ok.envs.lock().expect("env log"),
+            vec![vec![("RUNTIME".to_string(), "2".to_string())]]
         );
-    }
 
-    #[test]
-    fn the_run_facade_turns_exit_codes_and_timeouts_into_errors() {
-        let failed = WithAffinity::new(Box::new(EchoHost::new(3, false)), Box::new(FixedAffinity));
+        let failed = EchoHost::new(3, false);
         let error = failed.run(&invocation("tool", &[])).expect_err("exit 3");
         assert!(format!("{error:#}").contains("exited with 3"), "{error:#}");
         assert!(format!("{error:#}").contains("boom"));
 
-        let timed_out =
-            WithAffinity::new(Box::new(EchoHost::new(0, true)), Box::new(FixedAffinity));
+        let timed_out = EchoHost::new(0, true);
         let error = timed_out
             .run(&invocation("tool", &[]))
             .expect_err("timeout is an error");

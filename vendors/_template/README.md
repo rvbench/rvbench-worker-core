@@ -53,4 +53,4 @@ cargo check -p rvbench-worker-acme
 > 复制成 `vendors/<vendor>/` 后由 `vendors/*` glob 自动成为成员（红线 19/20）。
 >
 > 只动 `vendors/<vendor>/`：需要新扩展点或新机器事实 → 提上游 PR
-> （PLAN v3 §5.5：`Affinity` 策略化、`HostFacts.extra`、`MetalExt`、`CommandHost` 包装）。
+> （PLAN v3 §5.5：`Affinity` 策略化、`HostFacts.extra`、`CommandHost` 包装）。

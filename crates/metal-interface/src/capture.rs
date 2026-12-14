@@ -6,6 +6,9 @@
 
 use crate::profile::ClusterKind;
 
+/// 单簇采集采样轮数的统一上限（`CaptureBudget::rounds_for`、厂家采集实现与 engine flag 共用）。
+pub const MAX_CAPTURE_SAMPLES: i64 = 32;
+
 /// 一次采集的预算。由 engine 从配置（旧的 HwConfig，含 per_runtime 覆盖）构造后传入，
 /// 所以这里不出现 runtime id / 配置键——预算已经算好了。
 #[derive(Clone, Debug, PartialEq)]
@@ -28,8 +31,8 @@ pub struct CaptureBudget {
     ///
     /// `false`（默认）时按全进程采集 —— 那会把 import / JIT / reference / 初始化
     /// 都算进去。**开启后若门控没触发，不得静默回退**到全进程计数：
-    /// metal 必须如实报 `roi_gated: false` + `degradation_reason`，
-    /// 由上层放弃这份被污染的计数。
+    /// metal 必须如实报 `roi_gated: false` + `roi_degradation`，
+    /// 由上层放弃这份被污染的计数（纳入 `v0.1.0-alpha` 契约）。
     pub roi_gated: bool,
 }
 
@@ -53,7 +56,7 @@ impl CaptureBudget {
     pub fn rounds_for(&self, median_ms: Option<f64>) -> i64 {
         match median_ms {
             Some(ms) if ms > self.repeat_above_ms => 1,
-            _ => self.samples.clamp(1, 32),
+            _ => self.samples.clamp(1, MAX_CAPTURE_SAMPLES),
         }
     }
 }
@@ -69,7 +72,12 @@ pub struct Capture {
     pub counters: Vec<CounterValue>,
     /// 主簇的派生值。
     pub derived: Vec<DerivedValue>,
-    /// 任一轮失败但继续采到的原因（例如 budget_exhausted:N）。
+    /// 任一轮失败但继续采到的原因（例如 `budget_exhausted:N`）。
+    ///
+    /// `v0.1.0-alpha` 过渡约定：部分厂家（如 K3）会在本字段附带分号分隔的
+    /// `pass_clusters=<cluster>=<thread>:<mechanism>:<scope>,...` 逐簇绑定与混合簇标注，
+    /// 由 `trace.rs` 提取进 `cluster_notes`；因此非空 `reason` 不代表硬件采集失败。
+    /// 该文本侧信道仅为过渡约定，计划于 `v0.2.0-alpha` 上收为 [`ClusterCapture`] 结构化字段。
     pub reason: Option<String>,
     /// 逐簇变异系数超过阈值（默认 5%）→ 结果不稳定。
     pub unstable: bool,
@@ -87,15 +95,15 @@ pub struct Capture {
     pub roi_degradation: Option<String>,
     /// ROI 窗口的实际时长（毫秒）；门控未生效时为 `None`。
     pub roi_window_ms: Option<f64>,
-    /// 采样前后的板卡温频快照（wire-free 的键值对；读不到的项直接缺席）。
+    /// 采样前后的板卡温频快照（wire-free 的键值对；读不到的项直接缺席，纳入 `v0.1.0-alpha` 契约）。
     ///
-    /// 约定键（厂家可扩展，但不要改已有键名）：
-    /// - `cluster_temps_mc`: `"<name>=<毫摄氏度>"`，如 `thermal_cluster0=51000`；
-    /// - `cpu_freq_khz`: `"cpu<N>=<kHz>"`；
-    /// - `governor`: 调频策略；
-    /// - `freq_dropped`: `"true" | "false"`，前后频点对比派生。
+    /// 约定键（对齐 `spacemit` 与 `worker-engine/src/trace.rs` 实测口径；厂家可扩展，但不要改已有键名）：
+    /// - `cluster_temps_mc:<name>` => `"<毫摄氏度>"`，例如 `("cluster_temps_mc:cluster0_thermal", "51000")`；
+    /// - `cpu_freq_khz:cpu<N>` => `"<kHz>"`，例如 `("cpu_freq_khz:cpu0", "1600000")`；
+    /// - `governor` => `"<调频策略>"`，例如 `("governor", "performance")`。
     ///
-    /// 只有 `true`（true 侧可解析）时才填；它不参与任何判定，只作归因证据。
+    /// `freq_dropped` 由 `trace.rs::board_telemetry` 对比前后 `cpu_freq_khz:cpu<N>` 自动派生，
+    /// 金属层单次快照无需填写；所有项仅作归因证据，不参与任何判定。
     pub telemetry_before: Option<Vec<(String, String)>>,
     pub telemetry_after: Option<Vec<(String, String)>>,
 }
@@ -110,6 +118,12 @@ pub struct CaptureScope {
 }
 
 /// 一个簇的采样结果。
+///
+/// `v0.1.0-alpha` 契约边界（metal D3）：
+/// - 逐簇绑核与单簇/混合簇标注目前通过 [`Capture::reason`] 中的 `pass_clusters=...`
+///   过渡约定透传，本结构体暂不新增绑定/混合簇字段，待 `v0.2.0-alpha` 结构化补齐；
+/// - 多路复用占比 `pcnt_running` 暂未进入 `ClusterCapture` / [`CounterValue`]，
+///   L4 `pmu-raw.json` 保持 `pcnt_running: null`，待 `v0.2.0-alpha` 补齐。
 #[derive(Clone, Debug, Default)]
 pub struct ClusterCapture {
     pub id: String,
@@ -125,6 +139,9 @@ pub struct ClusterCapture {
 }
 
 /// 一条计数器读数。测不到就是 supported=false + value=null + 原因，不用 0 冒充。
+///
+/// `v0.1.0-alpha` 暂不携带 `pcnt_running`（多路复用占比）；`trace.rs` 保持输出 `null`，
+/// 待 `v0.2.0-alpha` 补齐。
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CounterValue {
     pub name: String,
@@ -150,4 +167,26 @@ pub struct DerivedValue {
     /// 两者在 L1 里是并列的 `status`，都不允许用 0 冒充。
     /// `None` 且本字段也是 `None` 时，engine 按 `unavailable` 处理。
     pub insufficient: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rounds_for_clamps_samples_to_shared_max_capture_samples() {
+        let low = CaptureBudget {
+            samples: 0,
+            ..CaptureBudget::default()
+        };
+        assert_eq!(low.rounds_for(Some(1.0)), 1);
+
+        let high = CaptureBudget {
+            samples: MAX_CAPTURE_SAMPLES + 50,
+            ..CaptureBudget::default()
+        };
+        assert_eq!(high.rounds_for(Some(1.0)), MAX_CAPTURE_SAMPLES);
+        assert_eq!(high.rounds_for(None), MAX_CAPTURE_SAMPLES);
+        assert_eq!(high.rounds_for(Some(9_999.0)), 1);
+    }
 }

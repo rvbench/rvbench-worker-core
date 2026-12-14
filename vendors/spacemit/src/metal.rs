@@ -20,7 +20,7 @@ use rvbench_worker_cli::metal::capture::CaptureScope;
 use rvbench_worker_cli::metal::{
     Affinity, AffinityPlan, AffinityRequest, BoardProfile, Capture, CaptureBudget, ChipDescriptor,
     Cluster, ClusterCapture, CommandHost, CounterDecl, CounterValue, DerivedValue, HostFacts,
-    Invocation, Metal, OutputLimits, ProcessOutput, process,
+    Invocation, MAX_CAPTURE_SAMPLES, Metal, OutputLimits, ProcessOutput, process,
 };
 use rvbench_worker_cli::serde_json::Value;
 
@@ -486,7 +486,7 @@ impl Metal for SpacemitMetal {
         // perf 不存在时连版本都拿不到，直接降级，不浪费时间跑空采集（旧 `hw/mod.rs`）。
         let _perf_version = self.perf_version()?;
         let clusters = self.sample_clusters(&budget)?;
-        let requested = budget.samples.clamp(1, 32);
+        let requested = budget.samples.clamp(1, MAX_CAPTURE_SAMPLES);
         let mut per_cluster: Vec<ClusterCapture> = Vec::new();
         let mut durations: Vec<f64> = Vec::new();
         let mut skipped: u32 = 0;

@@ -21,11 +21,12 @@ pub mod process;
 pub mod profile;
 pub mod testing;
 
-pub use capture::{Capture, CaptureBudget, ClusterCapture, CounterValue, DerivedValue};
+pub use capture::{
+    Capture, CaptureBudget, ClusterCapture, CounterValue, DerivedValue, MAX_CAPTURE_SAMPLES,
+};
 pub use chip::{ChipDescriptor, ChipId, ChipStatus};
 pub use machine::{
     Affinity, AffinityPlan, AffinityRequest, CommandHost, Deadline, HostFacts, Invocation, Metal,
-    MetalExt, WithAffinity,
 };
 pub use process::{OutputLimits, ProcessOutput};
 pub use profile::{

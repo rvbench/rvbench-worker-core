@@ -1,7 +1,10 @@
 //! SpacemiT K3（Ga）：五段 board profile + K3 事件表与派生公式（PLAN v3 §7.3）。
 //!
-//! `spec` 固定为 `hw/1`：本次是代码搬家，事件表、派生公式、聚合方式、采样口径与
-//! unstable 阈值都没有变，所以不 bump 测量语义版本。
+//! `spec` 作为 K3 测量语义的唯一来源（由 `worker-engine` 的 `pipeline.rs` / `feedback.rs` /
+//! `trace.rs` 统一透传）：本仓 `vendors/spacemit/src/metal.rs` 尚未启用 ROI 门控
+//! （`roi_gated` 恒为 `false`，保持全进程 `perf stat` 口径），因此维持 `hw/1`；
+//! 当下游厂家 fork（如 `rvbench-worker-spacemit`）在 K3 上启用真实 ROI 门控采集时，
+//! 应在本处明确升为 `hw/2`（符合 P4 `^hw/[0-9]+$`），上层将自动一致透传。
 
 use rvbench_worker_cli::metal::{
     BoardProfile, CaptureBudget, ChipDescriptor, ChipStatus, ClusterKind, ContextDecl, CounterDecl,

@@ -114,6 +114,8 @@ pub struct ContextDecl {
     /// None = 不绑核。
     pub cpus: Option<String>,
     /// 是否要求写 /proc/set_ai_thread；None = 不声明。
+    ///
+    /// K3 专有字段：`v0.1.0-alpha` 保留以兼容 K3/wire 既有声明，待 `v0.2.0` 泛型化（metal D5）。
     pub ai_thread: Option<bool>,
     /// 归属簇 id；None = 不声明。
     pub cluster: Option<String>,
@@ -149,6 +151,9 @@ impl ContextDecl {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AffinityDecl {
     pub cluster: Option<String>,
+    /// 是否启用 K3 `/proc/set_ai_thread` 注册。
+    ///
+    /// K3 专有字段：`v0.1.0-alpha` 保留，待 `v0.2.0` 泛型化（metal D5）。
     pub ai_thread: bool,
 }
 
