@@ -522,44 +522,26 @@ impl Pipeline {
             // Never reuse a candidate or JIT cache left by a previous probe.
             let probe_dir = dir.join(provider.id()).join(id());
             std::fs::create_dir_all(&probe_dir)?;
-            let Some(install) = installs.get(provider.id()).cloned() else {
-                let runtime = provider.unavailable();
-                let missing_reason = if env_discovery_error.is_some() {
-                    "env-discovery-failed"
-                } else {
-                    "env-missing"
-                };
-                details_by_runtime.insert(
-                    provider.id().to_string(),
-                    json!({"ready": false, "reason": missing_reason}),
-                );
-                installed_map.insert(
-                    provider.id().to_string(),
-                    InstalledRuntime {
-                        install: missing_install(provider.id()),
-                        version: provider.version().to_string(),
-                        status: "not-ready".to_string(),
-                        backend: self.runtime_backend.clone(),
-                        kinds: default_kinds(),
-                        max_threads: 1,
-                        deferred_compilation: false,
-                        ready: false,
-                    },
-                );
-                runtimes.push(runtime);
-                continue;
-            };
+            let discovered_install = installs.get(provider.id()).cloned();
             let blocked = unmet(provider.requirements(), &properties);
             let deadline = Deadline::after(PROBE_MAX_SECS);
+            // 即使 env.json 缺失（install == None）也调用 provider.probe(..., None, deadline)，
+            // 以便保留 provider 自定义的 unavailable_decl()（runtime_manifest / max_threads /
+            // deferred_compilation 等），避免跳过 probe 导致 unavailable_decl() 失效（D-04 / G-02）。
             let outcome = if blocked.is_empty() {
-                provider.probe(self.metal.as_ref(), &probe_dir, deadline)
+                provider.probe(
+                    self.metal.as_ref(),
+                    &probe_dir,
+                    discovered_install.as_ref(),
+                    deadline,
+                )
             } else {
                 Err(RuntimeFailure::probe_failed(
                     "requirements",
                     json!({"blocked": blocked}),
                 ))
             };
-            let (runtime, details, ready, status) = match outcome {
+            let (mut runtime, mut details, mut ready, mut status) = match outcome {
                 Ok(probe) => {
                     let Probe {
                         mut runtime,
@@ -578,6 +560,40 @@ impl Pipeline {
                     false,
                     "not-ready".to_string(),
                 ),
+            };
+            // 硬不变量：缺少 env.json（install == None）绝不允许 ready=true；
+            // 同时保留 provider.probe 返回的 unavailable_decl() 元数据，并确保 reason 准确。
+            let install = match discovered_install {
+                Some(install) => install,
+                None => {
+                    ready = false;
+                    runtime.ready = false;
+                    status = "not-ready".to_string();
+                    if let Some(toolchain) = runtime.toolchain.as_mut() {
+                        toolchain
+                            .additional_properties
+                            .insert("status".to_string(), "not-ready".to_string());
+                    }
+                    let fallback_reason = if env_discovery_error.is_some() {
+                        "env-discovery-failed"
+                    } else {
+                        "env-missing"
+                    };
+                    if let Some(object) = details.as_object_mut() {
+                        object.insert("ready".into(), json!(false));
+                        if env_discovery_error.is_some()
+                            || object
+                                .get("reason")
+                                .and_then(Value::as_str)
+                                .is_none_or(str::is_empty)
+                        {
+                            object.insert("reason".into(), json!(fallback_reason));
+                        }
+                    } else {
+                        details = json!({"ready": false, "reason": fallback_reason});
+                    }
+                    missing_install(provider.id())
+                }
             };
             // 部署配置的 runtime backend / status 必须进 toolchain（worker 只读+校验；
             // runtime-host 会写，engine 兜底补全）。
@@ -755,7 +771,13 @@ impl Pipeline {
         let deadline = Deadline::after(build_budget.as_secs().max(1));
         let started = Instant::now();
         let build = provider
-            .build(request, self.metal.as_ref(), &dir, &installed.install)
+            .build(
+                request,
+                self.metal.as_ref(),
+                &dir,
+                &installed.install,
+                deadline,
+            )
             .map_err(|failure| {
                 if deadline.expired() {
                     return JobFailure::build(json!({
@@ -1237,12 +1259,13 @@ impl Pipeline {
                     "hw_privilege".into(),
                     Value::String(crate::trace::privilege().to_string()),
                 );
-                // 计数器规格：排行榜按它锁口径，跨 spec 的 IPC 不可比。
-                // 缺失时 Manager 的 hw_context 永远是 None，口径锁形同虚设。
+                // 计数器规格：唯一来源为 metal.profile().measurement.spec（P4 校验 ^hw/[0-9]+$），
+                // 排行榜按它锁口径，跨 spec 的 IPC 不可比；缺失时 Manager 的 hw_context 永远是 None。
+                let hw_spec = self.metal.profile().measurement.spec.clone();
                 phase
                     .details
                     .additional_properties
-                    .insert("hw_spec".into(), Value::String("hw/1.5".to_string()));
+                    .insert("hw_spec".into(), Value::String(hw_spec.clone()));
                 phase.details.additional_properties.insert(
                     "hw_roi_requested".into(),
                     Value::Bool(capture.roi_requested),
@@ -1274,6 +1297,7 @@ impl Pipeline {
                         &capture,
                         capture.roi_gated,
                         &physical,
+                        &hw_spec,
                     );
                 }
                 phase.hardware = Some(metrics);

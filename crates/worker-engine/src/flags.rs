@@ -20,6 +20,7 @@ use std::fs::{self, File};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
+use rvbench_metal_interface::MAX_CAPTURE_SAMPLES;
 use serde_json::Value;
 
 /// 注册表规模：14 条（PLAN §8.3）。
@@ -366,7 +367,7 @@ pub struct FlagSpec {
 /// - `worker.poll_interval_secs` 1..=30：必须明显低于 manager 的 30s 租约 TTL；
 /// - `executor.max_direct_queue` 1..=4096：直连队列上限（旧实现硬编码 32）；
 /// - `log.stderr_tail_chars` 0..=1000000：0 表示不保留 stderr 尾部；
-/// - `hw.capture.samples` 1..=100：每簇重复采样轮数；
+/// - `hw.capture.samples` 1..=32（共享常量 `MAX_CAPTURE_SAMPLES`）：每簇重复采样轮数；
 /// - `hw.capture.repeat_above_ms` / `hw.capture.budget_ms`：毫秒，必须有限且非负；
 /// - `hw.capture.timeout_secs` 1..=86400：单轮采集超时；
 /// - list 类（`clusters` / `events`）：`null`（不覆盖）或非空字符串数组。
@@ -479,7 +480,10 @@ pub static SPECS: [FlagSpec; FLAG_COUNT] = [
         expiry: Expiry::Never,
         since: SINCE,
         status: Status::Beta,
-        bounds: Bounds::Int { min: 1, max: 100 },
+        bounds: Bounds::Int {
+            min: 1,
+            max: MAX_CAPTURE_SAMPLES,
+        },
     },
     FlagSpec {
         key: FlagKey::HwCaptureRepeatAboveMs,
@@ -1993,7 +1997,7 @@ mod tests {
             ("log.stderr_tail_chars", json!(-1)),
             ("hw.capture.enabled", json!("yes")),
             ("hw.capture.samples", json!(0)),
-            ("hw.capture.samples", json!(101)),
+            ("hw.capture.samples", json!(MAX_CAPTURE_SAMPLES + 1)),
             ("hw.capture.repeat_above_ms", json!("5000")),
             ("hw.capture.repeat_above_ms", json!(-1.0)),
             ("hw.capture.budget_ms", json!(-0.5)),

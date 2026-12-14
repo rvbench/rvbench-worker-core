@@ -40,7 +40,7 @@
 | `executor.accept_direct` | `bool`（`true` / `false`） |
 | `log.stderr_tail_chars` | 整数，闭区间 `[0, 1000000]` |
 | `hw.capture.enabled` | `bool`（`true` / `false`） |
-| `hw.capture.samples` | 整数，闭区间 `[1, 100]` |
+| `hw.capture.samples` | 整数，闭区间 `[1, 32]` |
 | `hw.capture.repeat_above_ms` | 有限浮点数，闭区间 `[0, 3600000]` |
 | `hw.capture.budget_ms` | 有限浮点数，闭区间 `[0, 86400000]` |
 | `hw.capture.timeout_secs` | 整数，闭区间 `[1, 86400]` |

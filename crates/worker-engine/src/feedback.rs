@@ -367,17 +367,21 @@ fn request_lane(record: &JobRecord) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// `hw/2` 表示分簇 + 明确权限口径 + ROI 门控的新测量语义；
-/// 当前只有分簇与权限口径的雏形，因此如实报 `hw/1.5`。
+/// 测量语义版本（`^hw/[0-9]+$`），唯一来源为 `metal.profile().measurement.spec`，
+/// 由 `pipeline::perf` 写入 details 侧信道；没有硬件快照时为 null，避免硬编码与板卡声明漂移。
 fn hw_spec(record: &JobRecord) -> Value {
-    match record
+    if record
         .evaluation
         .as_ref()
         .and_then(|phase| phase.hardware.as_ref())
+        .is_none()
     {
-        Some(_) => json!("hw/1.5"),
-        None => Value::Null,
+        return Value::Null;
     }
+    evaluation_details(record)
+        .get("hw_spec")
+        .cloned()
+        .unwrap_or(Value::Null)
 }
 
 /// 采集权限口径（`root` / `user`）。由 `pipeline::perf` 写进 details 侧信道；

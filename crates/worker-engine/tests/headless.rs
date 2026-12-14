@@ -340,6 +340,109 @@ fn a_runtime_without_env_json_is_declared_not_ready_without_crashing() {
         "env-missing => not-ready (alpha must not crash)"
     );
     assert_eq!(worker.catalogue.environment["runtimes"][0]["ready"], false);
+    // D-04 / G-02：env 缺失时仍应经由 probe(..., None, deadline) 保留 provider 自定义的
+    // unavailable_decl()（toolchain 元数据不丢失）。
+    let toolchain = runtime
+        .toolchain
+        .as_ref()
+        .expect("unavailable_decl toolchain must be preserved");
+    assert_eq!(
+        toolchain
+            .additional_properties
+            .get("unavailable_decl")
+            .map(String::as_str),
+        Some("provider-custom")
+    );
+    assert_eq!(
+        toolchain
+            .additional_properties
+            .get("max_threads")
+            .map(String::as_str),
+        Some("8")
+    );
+}
+
+#[test]
+fn hw_spec_propagates_from_metal_profile_to_pipeline_feedback_and_trace() {
+    let data = Scratch::new("hw-spec-ssot");
+    let worker = WorkerBuilder::new(
+        test_config(&data),
+        Box::new(RoiSpecMetal::new("hw/2")),
+        vec![Box::new(FakeProvider::new())],
+    )
+    .build_headless()
+    .expect("custom spec metal builds headless");
+
+    let mut request = sample_request(JobKind::Performance);
+    request.attributes = Some(rvbench_worker_contract::JobRequestAttributes {
+        additional_properties: [("roi_trace".to_string(), json!(true))]
+            .into_iter()
+            .collect(),
+    });
+    let job_dir = data.path().join("job-hw-spec");
+    let built = worker.pipeline.build(&request, &job_dir).expect("build");
+    let _ = worker.pipeline.smoke(&built).expect("smoke");
+    let mut evaluation = worker.pipeline.measure(&built).expect("measure");
+    worker.pipeline.perf(&built, &mut evaluation);
+
+    // 1. pipeline details 透传 metal.profile().measurement.spec
+    assert_eq!(
+        evaluation.details.additional_properties.get("hw_spec"),
+        Some(&json!("hw/2"))
+    );
+
+    // 2. L4 trace-manifest.json 同样使用 metal.profile().measurement.spec，且 pcnt_running 保持 null
+    let manifest: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(job_dir.join("trace/trace-manifest.json")).expect("trace-manifest"),
+    )
+    .expect("parse manifest");
+    assert_eq!(manifest["hw_spec"], json!("hw/2"));
+    assert_eq!(
+        manifest["cluster_notes"],
+        json!("A100=main_thread:ai_thread:single_cluster")
+    );
+
+    let pmu_raw: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(job_dir.join("trace/pmu-raw.json")).expect("pmu-raw"),
+    )
+    .expect("parse pmu-raw");
+    assert_eq!(
+        pmu_raw["counters"][0]["pcnt_running"],
+        serde_json::Value::Null
+    );
+
+    let telemetry: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(job_dir.join("trace/board-telemetry.json")).expect("board-telemetry"),
+    )
+    .expect("parse board-telemetry");
+    assert_eq!(telemetry["freq_dropped"], json!(true));
+
+    // 3. L1 feedback result.json 也从 details["hw_spec"] 读取单一来源
+    let record = rvbench_worker_contract::JobRecord {
+        assignment_id: None,
+        attempt_id: None,
+        board_id: "FAKE-BOARD-1".to_string(),
+        compilation: None,
+        error: None,
+        evaluation: Some(evaluation),
+        finished_at: Some("2026-12-14T10:00:01Z".to_string()),
+        instance_id: String::new(),
+        job_id: "job-hw-spec".to_string(),
+        lease_id: None,
+        logs: String::new(),
+        phase_timings_seconds: None,
+        request: request.clone(),
+        started_at: Some("2026-12-14T10:00:00Z".to_string()),
+        state: rvbench_worker_contract::JobState::Done,
+        submitted_at: "2026-12-14T10:00:00Z".to_string(),
+        worker_id: "worker-fake".to_string(),
+    };
+    let result = rvbench_worker_engine::feedback::build_result(
+        &record,
+        &job_dir,
+        &worker.catalogue.environment,
+    );
+    assert_eq!(result["environment_fingerprint"]["hw_spec"], json!("hw/2"));
 }
 
 #[test]
@@ -529,6 +632,72 @@ impl Metal for NoWireMetal {
 
     fn facts(&self) -> HostFacts {
         self.0.facts()
+    }
+}
+
+/// 返回 ROI 生效 + 实测键名 telemetry + 过渡 pass_clusters 的 Metal 包装，
+/// 用于验证 hw_spec 单一来源、telemetry 键名与 pcnt_running=null。
+struct RoiSpecMetal {
+    inner: FakeMetal,
+    profile: BoardProfile,
+}
+
+impl RoiSpecMetal {
+    fn new(spec: &str) -> Self {
+        let inner = FakeMetal::new();
+        let mut profile = inner.profile().clone();
+        profile.measurement.spec = spec.to_string();
+        Self { inner, profile }
+    }
+}
+
+impl CommandHost for RoiSpecMetal {
+    fn run_captured(
+        &self,
+        invocation: &Invocation<'_>,
+        limits: OutputLimits,
+    ) -> Result<ProcessOutput> {
+        self.inner.run_captured(invocation, limits)
+    }
+}
+
+impl Metal for RoiSpecMetal {
+    fn descriptor(&self) -> &'static ChipDescriptor {
+        self.inner.descriptor()
+    }
+
+    fn profile(&self) -> &BoardProfile {
+        &self.profile
+    }
+
+    fn capture(&self, invocation: &Invocation<'_>, budget: CaptureBudget) -> Result<Capture> {
+        let mut capture = self.inner.capture(invocation, budget)?;
+        capture.roi_requested = true;
+        capture.roi_gated = true;
+        capture.roi_window_ms = Some(12.5);
+        capture.reason =
+            Some("pass_clusters=A100=main_thread:ai_thread:single_cluster".to_string());
+        capture.telemetry_before = Some(vec![
+            (
+                "cluster_temps_mc:cluster0_thermal".to_string(),
+                "45000".to_string(),
+            ),
+            ("cpu_freq_khz:cpu0".to_string(), "1600000".to_string()),
+            ("governor".to_string(), "performance".to_string()),
+        ]);
+        capture.telemetry_after = Some(vec![
+            (
+                "cluster_temps_mc:cluster0_thermal".to_string(),
+                "47000".to_string(),
+            ),
+            ("cpu_freq_khz:cpu0".to_string(), "1400000".to_string()),
+            ("governor".to_string(), "performance".to_string()),
+        ]);
+        Ok(capture)
+    }
+
+    fn facts(&self) -> HostFacts {
+        self.inner.facts()
     }
 }
 

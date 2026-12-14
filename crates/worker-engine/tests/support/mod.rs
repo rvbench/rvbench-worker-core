@@ -308,26 +308,45 @@ impl RuntimeProvider for FakeProvider {
         &self,
         _host: &dyn CommandHost,
         _dir: &Path,
+        install: Option<&Install>,
         _deadline: Deadline,
     ) -> Result<Probe, RuntimeFailure> {
         let mut runtime = self.unavailable();
-        runtime.ready = true;
-        runtime.ops = vec!["add".to_string()];
-        runtime.dtypes = vec![RuntimeDeclDtypesItem::Float32];
-        runtime.kinds = Some(self.kinds.clone());
         let toolchain = runtime.toolchain.get_or_insert_with(Default::default);
         toolchain
             .additional_properties
             .insert("backend".to_string(), self.backend.clone());
         toolchain
             .additional_properties
-            .insert("status".to_string(), self.status.to_string());
-        toolchain
-            .additional_properties
             .insert("max_threads".to_string(), self.max_threads.to_string());
         toolchain
             .additional_properties
             .insert("deferred_compilation".to_string(), "false".to_string());
+        if install.is_none() {
+            toolchain
+                .additional_properties
+                .insert("status".to_string(), "not-ready".to_string());
+            toolchain.additional_properties.insert(
+                "unavailable_decl".to_string(),
+                "provider-custom".to_string(),
+            );
+            return Ok(Probe {
+                runtime,
+                details: json!({
+                    "ready": false,
+                    "reason": "env-missing",
+                    "backend": self.backend,
+                    "status": "not-ready"
+                }),
+            });
+        }
+        runtime.ready = true;
+        runtime.ops = vec!["add".to_string()];
+        runtime.dtypes = vec![RuntimeDeclDtypesItem::Float32];
+        runtime.kinds = Some(self.kinds.clone());
+        toolchain
+            .additional_properties
+            .insert("status".to_string(), self.status.to_string());
         Ok(Probe {
             runtime,
             details: json!({
@@ -346,6 +365,7 @@ impl RuntimeProvider for FakeProvider {
         _host: &dyn CommandHost,
         dir: &Path,
         install: &Install,
+        _deadline: Deadline,
     ) -> Result<Build, RuntimeFailure> {
         if let Some(failure) = &self.build_failure {
             return Err(failure.clone());

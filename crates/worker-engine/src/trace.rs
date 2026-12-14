@@ -36,6 +36,7 @@ pub fn should_write(hardware: Option<&HardwareMetrics>, roi_gated: bool) -> bool
 }
 
 /// 落盘 L4 剖析包。任何失败都只影响 trace 自身，绝不影响作业结论。
+#[allow(clippy::too_many_arguments)]
 pub fn write_trace(
     job_id: &str,
     attempt_id: &str,
@@ -44,6 +45,7 @@ pub fn write_trace(
     capture: &Capture,
     roi_gated: bool,
     physical: &Value,
+    hw_spec: &str,
 ) -> bool {
     if !should_write(hardware, roi_gated) {
         return false;
@@ -91,7 +93,7 @@ pub fn write_trace(
         "platform": hardware.platform,
         "kernel": hardware.kernel,
         "perf_version": hardware.perf_version,
-        "hw_spec": "hw/2",
+        "hw_spec": hw_spec,
         "scope": {
             "mode": "process",
             "roi_gated": true,
@@ -107,8 +109,9 @@ pub fn write_trace(
             "stability": stability_of(hardware),
         },
         "degradation_reason": degradation,
-        // 逐簇绑定说明：与 degradation_reason 是两个独立字段，
-        // 不再像 1.5.0 那样把 pass_clusters 塞进 reason。
+        // 逐簇绑定说明：v0.1.0-alpha 过渡约定（metal D3）——当前由 metal 侧经
+        // Capture.reason / hardware.reason 透传 `pass_clusters=...`，在此拆分到
+        // 独立字段 cluster_notes；待 v0.2.0-alpha 在 ClusterCapture 补齐结构化字段。
         "cluster_notes": hardware.reason.as_ref().and_then(|reason| {
             reason
                 .split(';')
@@ -313,9 +316,8 @@ fn stability_of(hardware: &HardwareMetrics) -> &'static str {
     }
 }
 
-/// 多路复用占比：K3 的 14 个事件同开实测 100%，这里如实透传采集结果。
-///
-/// 若 metal 侧没有上报，就返回 `null`（未知）—— 不猜 100%。
+/// 多路复用占比：v0.1.0-alpha 暂未纳入 `ClusterCapture` / `CounterValue`（metal D3），
+/// 因此保持返回 `null`（未知、不猜 100%），待 `v0.2.0-alpha` 补齐。
 fn pcnt_running(capture: &Capture) -> Value {
     let _ = capture;
     Value::Null

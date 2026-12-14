@@ -146,7 +146,7 @@ pub fn registration(identity: &Identity, limits: &ExecutionLimits) -> WorkerRegi
         instance_id: identity.instance_id.clone(),
         kinds: identity.kinds.clone(),
         observability: identity.observability.clone(),
-        protocol_version: WorkerRegistrationProtocolVersion::Variant100,
+        protocol_version: WorkerRegistrationProtocolVersion::Variant150,
         ready: true,
         runtimes: Some(identity.runtimes.clone()),
         slots: Some(slots(

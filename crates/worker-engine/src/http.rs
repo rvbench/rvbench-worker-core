@@ -257,16 +257,6 @@ impl FlagApiError {
             config_path: None,
         }
     }
-
-    fn internal(message: impl Into<String>) -> Self {
-        Self {
-            status: StatusCode::INTERNAL_SERVER_ERROR,
-            code: "FLAG_STATE_UNAVAILABLE",
-            message: message.into(),
-            allowed: None,
-            config_path: None,
-        }
-    }
 }
 
 impl From<FlagError> for FlagApiError {

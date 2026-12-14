@@ -78,6 +78,11 @@ async fn health_capabilities_and_flags() {
     assert_eq!(status, StatusCode::OK);
     let capabilities = parse(&body);
     assert_eq!(capabilities["backend"], "k3");
+    assert_eq!(capabilities["protocol_version"], health["protocol_version"]);
+    assert_eq!(
+        capabilities["protocol_version"],
+        rvbench_worker_contract::protocol_version()
+    );
     assert_eq!(capabilities["board_id"], BOARD_ID);
     assert_eq!(capabilities["worker_id"], support::WORKER_ID);
     assert_eq!(capabilities["delivery"], "pull");
