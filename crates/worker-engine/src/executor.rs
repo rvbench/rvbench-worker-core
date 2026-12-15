@@ -27,6 +27,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::flags::{FlagKey, Flags, Source};
+use crate::http::SharedFlags;
 use crate::pipeline::{FailureStage, JobFailure, Pipeline};
 
 /// 持久化的控制状态：作业表 + 待上报 outbox + 未消费的 claim 回执。
@@ -146,7 +147,7 @@ pub fn registration(identity: &Identity, limits: &ExecutionLimits) -> WorkerRegi
         instance_id: identity.instance_id.clone(),
         kinds: identity.kinds.clone(),
         observability: identity.observability.clone(),
-        protocol_version: WorkerRegistrationProtocolVersion::Variant150,
+        protocol_version: WorkerRegistrationProtocolVersion::VariantV010Alpha0,
         ready: true,
         runtimes: Some(identity.runtimes.clone()),
         slots: Some(slots(
@@ -232,6 +233,7 @@ pub struct Executor {
     pipeline: Arc<Pipeline>,
     identity: Identity,
     limits: ExecutionLimits,
+    flags: Option<SharedFlags>,
 }
 
 impl Executor {
@@ -250,7 +252,15 @@ impl Executor {
             pipeline,
             identity,
             limits,
+            flags: None,
         }
+    }
+
+    /// 绑定与 `/flags` HTTP 路由共享的 `SharedFlags`，使 runtime 类 flag
+    /// （`executor.accept_direct` / `log.stderr_tail_chars`）在运行期即时热生效。
+    pub fn with_flags(mut self, flags: SharedFlags) -> Self {
+        self.flags = Some(flags);
+        self
     }
 
     pub fn data_dir(&self) -> &PathBuf {
@@ -265,8 +275,34 @@ impl Executor {
         &self.identity
     }
 
+    /// 当前生效的执行限额：restart 类维持装配期快照，runtime 类实时读取 `SharedFlags`。
     pub fn limits(&self) -> ExecutionLimits {
-        self.limits
+        let mut current = self.limits;
+        if let Some(shared) = &self.flags {
+            let guard = shared
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            current.accept_direct = guard
+                .get(FlagKey::AcceptDirect)
+                .as_bool()
+                .unwrap_or(current.accept_direct);
+            current.stderr_tail_chars = guard
+                .get(FlagKey::StderrTailChars)
+                .as_i64()
+                .and_then(|value| usize::try_from(value).ok())
+                .unwrap_or(current.stderr_tail_chars);
+        }
+        current
+    }
+
+    /// 实时读取 `executor.accept_direct`（runtime 热更新 flag）。
+    pub fn accept_direct(&self) -> bool {
+        self.limits().accept_direct
+    }
+
+    /// 实时读取 `log.stderr_tail_chars`（runtime 热更新 flag）。
+    pub fn stderr_tail_chars(&self) -> usize {
+        self.limits().stderr_tail_chars
     }
 
     /// 声明用的 slot 列表（每次现算，容量取 effective flag）。
@@ -364,7 +400,7 @@ impl Executor {
             if let Some(error) = &rejection {
                 return Err(ApiError::bad(error));
             }
-            if !self.limits.accept_direct {
+            if !self.accept_direct() {
                 return Err(ApiError(
                     StatusCode::SERVICE_UNAVAILABLE,
                     "direct submissions are disabled (executor.accept_direct=false)".into(),
@@ -501,7 +537,7 @@ impl Executor {
             let dir = self.data_dir.join("jobs").join(&record.job_id);
             let environment =
                 serde_json::to_value(&self.identity.environment).unwrap_or(Value::Null);
-            let stderr_tail_chars = self.limits.stderr_tail_chars;
+            let stderr_tail_chars = self.stderr_tail_chars();
             let finished = tokio::task::spawn_blocking(move || {
                 execute_one(
                     pipeline.as_ref(),

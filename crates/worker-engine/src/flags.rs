@@ -363,7 +363,7 @@ pub struct FlagSpec {
 /// 14 条注册表，顺序 = [`FlagKey::ALL`]（单测强制）。
 ///
 /// 取值范围说明（PLAN 只给默认值，没逐条给上限；这里取"够用 + 挡住误配"的保守闭区间）：
-/// - `worker.capacity` 1..=1024：每 slot 的声明并发，上限防止误配把注册信息放大；
+/// - `worker.capacity` 1..=64：每 slot 的声明并发，与 wire `WorkerRegistration.capacity` / `SlotDecl.capacity` 上限 64 一致；
 /// - `worker.poll_interval_secs` 1..=30：必须明显低于 manager 的 30s 租约 TTL；
 /// - `executor.max_direct_queue` 1..=4096：直连队列上限（旧实现硬编码 32）；
 /// - `log.stderr_tail_chars` 0..=1000000：0 表示不保留 stderr 尾部；
@@ -386,7 +386,7 @@ pub static SPECS: [FlagSpec; FLAG_COUNT] = [
         expiry: Expiry::Never,
         since: SINCE,
         status: Status::Beta,
-        bounds: Bounds::Int { min: 1, max: 1024 },
+        bounds: Bounds::Int { min: 1, max: 64 },
     },
     FlagSpec {
         key: FlagKey::PollIntervalSecs,
@@ -1989,6 +1989,7 @@ mod tests {
             ("worker.capacity", json!("eight")),
             ("worker.capacity", json!(0)),
             ("worker.capacity", json!(1.5)),
+            ("worker.capacity", json!(65)),
             ("worker.capacity", json!(2048)),
             ("worker.poll_interval_secs", json!(31)),
             ("worker.allow_claim", json!(1)),

@@ -10,7 +10,7 @@ The **single upstream repository** for the rvbench worker: one virtual workspace
 shared wire contract and store, the vendor-neutral worker engine, the two interface crates, the CLI
 and static console, and the vendor shells that forks extend.
 
-## Alpha runtime architecture (wire contract 1.5.0)
+## Alpha runtime architecture (wire protocol `v0.1.0-alpha.0`)
 
 The runtime side is split out of the worker: this repository is the **general RISC-V worker**
 kernel and does **not** ship any concrete runtime implementation (no llvm/triton/spine drivers).
@@ -20,7 +20,7 @@ Runtime implementations live in the sibling repo `runtime-spine-runtime` (crates
 
 Version anchors, as stated by the code:
 
-- **Wire contract `1.5.0`** - `crates/worker-contract/openapi.json` (`info.version`).
+- **Wire contract `v0.1.0-alpha.0`** - `crates/worker-contract/openapi.json` (`info.version`, shared schemas, `paths: {}`) and `crates/worker-contract/worker-openapi.yaml` (14 worker HTTP operations); `WorkerRegistration.protocol_version` strictly requires `v0.1.0-alpha.0`.
 - **Runtime protocol id `rvbench-runtime/0.1.0-alpha`** - `crates/runtime-interface/src/program.rs`
   (`PROTOCOL`); result schema `rvbench-run-result/0.1.0-alpha` (`RESULT_SCHEMA`).
 - The alpha milestone is still called *rev4* inside the docs

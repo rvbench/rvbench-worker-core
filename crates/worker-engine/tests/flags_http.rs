@@ -332,6 +332,23 @@ async fn runtime_flags_keep_environment_digest_audit_and_survive_restart() {
     assert_eq!(body["value"], false);
     assert_eq!(body["source"], "runtime");
     assert_eq!(body["applies"], "immediate");
+    assert!(
+        !executor.accept_direct(),
+        "P0-3: accept_direct 必须即时热生效"
+    );
+    let (reject_status, reject_body) = call(
+        &router,
+        "POST",
+        "/jobs",
+        None,
+        Some(json!({"request": support::sample_request(rvbench_worker_contract::JobKind::Func)})),
+    )
+    .await;
+    assert_eq!(
+        reject_status,
+        StatusCode::SERVICE_UNAVAILABLE,
+        "P0-3: POST /flags/executor.accept_direct=false 后直连 /jobs 应立即返回 503: {reject_body}"
+    );
     let after = digest(&executor.registration().await.unwrap().environment);
     assert_eq!(before, after, "F4: runtime flag 不得进入 environment 摘要");
 
@@ -369,6 +386,23 @@ async fn runtime_flags_keep_environment_digest_audit_and_survive_restart() {
     assert_eq!(body["source"], "default");
     assert_eq!(body["removed"], true);
     assert_eq!(body["applies"], "immediate");
+    assert!(
+        executor.accept_direct(),
+        "P0-3: DELETE 后 accept_direct 应立即恢复 true"
+    );
+    let (accept_status, accept_body) = call(
+        &router,
+        "POST",
+        "/jobs",
+        None,
+        Some(json!({"request": support::sample_request(rvbench_worker_contract::JobKind::Func)})),
+    )
+    .await;
+    assert_eq!(
+        accept_status,
+        StatusCode::ACCEPTED,
+        "P0-3: DELETE /flags/executor.accept_direct 后直连 /jobs 应立即恢复 202: {accept_body}"
+    );
     let lines = audit_lines(&data);
     assert_eq!(lines.len(), 2, "{lines:?}");
     assert_eq!(lines[1]["action"], "unset");
@@ -386,6 +420,12 @@ async fn runtime_flags_keep_environment_digest_audit_and_survive_restart() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        executor.stderr_tail_chars(),
+        1234,
+        "P0-3: log.stderr_tail_chars 热更新必须即时反映在 Executor"
+    );
+    assert_eq!(executor.limits().stderr_tail_chars, 1234);
     for instance in [
         Flags::parse(&FlagsConfig::default(), Some(data.path())).unwrap(),
         Flags::parse(&FlagsConfig::default(), Some(data.path())).unwrap(),

@@ -33,7 +33,7 @@
 
 | key | 允许值 |
 | --- | --- |
-| `worker.capacity` | 整数，闭区间 `[1, 1024]` |
+| `worker.capacity` | 整数，闭区间 `[1, 64]` |
 | `worker.poll_interval_secs` | 整数，闭区间 `[1, 30]` |
 | `worker.allow_claim` | `bool`（`true` / `false`） |
 | `executor.max_direct_queue` | 整数，闭区间 `[1, 4096]` |

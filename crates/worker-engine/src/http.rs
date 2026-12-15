@@ -39,6 +39,25 @@ use serde_json::{Value, json};
 use crate::executor::Executor;
 use crate::flags::{FlagError, FlagKey, Flags, FlagsConfig};
 
+/// Worker 冻结的 14 条业务/反馈/可观测 HTTP 操作清单（不含 `/flags/*` 与 `/ui`）。
+/// 与 `crates/worker-contract/worker-openapi.yaml` 一一对应，由测试强制校验。
+pub const CONTRACT_OPERATIONS: &[(&str, &str)] = &[
+    ("GET", "/healthz"),
+    ("GET", "/capabilities"),
+    ("POST", "/jobs"),
+    ("GET", "/jobs"),
+    ("GET", "/jobs/{id}"),
+    ("DELETE", "/jobs/{id}"),
+    ("GET", "/jobs/{id}/result"),
+    ("GET", "/jobs/{id}/report"),
+    ("GET", "/jobs/{id}/logs"),
+    ("GET", "/attempts/{id}"),
+    ("GET", "/metrics"),
+    ("GET", "/observability/summary"),
+    ("GET", "/results"),
+    ("GET", "/leaderboard"),
+];
+
 /// worker 的全部 HTTP 路由。
 ///
 /// `/ui` 与 `/assets/rvbench-logo.svg` 来自 `rvbench-worker-webui`（静态资源，红线 16）。
@@ -102,7 +121,13 @@ fn flag_registry_lock() -> MutexGuard<'static, FlagRegistry> {
 /// `data_dir` 是 worker 的唯一状态目录，也是路由侧拿到 `Flags` 的键：
 /// `http::router` 只拿得到 `Arc<Executor>`（其 `data_dir()`），不另开第二套解析链。
 pub fn install_flags(data_dir: &StdPath, flags: Flags) {
-    flag_registry_lock().insert(data_dir.to_path_buf(), Arc::new(Mutex::new(flags)));
+    install_shared_flags(data_dir, Arc::new(Mutex::new(flags)));
+}
+
+/// 装配期把同一份 `SharedFlags` 句柄同时交由 `/flags` 路由与 `Executor` 共享，
+/// 使 `settable=runtime` 的 flag（`executor.accept_direct` / `log.stderr_tail_chars`）真正即时热生效。
+pub fn install_shared_flags(data_dir: &StdPath, flags: SharedFlags) {
+    flag_registry_lock().insert(data_dir.to_path_buf(), flags);
 }
 
 /// 路由侧的 flag 状态：优先用装配期注册的实例（含 config 层）；

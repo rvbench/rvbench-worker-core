@@ -62,7 +62,7 @@ E2E_SOURCE=head sh tools/e2e-smoke.sh board
 | --- | --- |
 | 板内原生构建 `cargo build -p rvbench-worker-spacemit` | ✅ 成功（依赖全部 riscv64 本机编译） |
 | 18802 起临时实例（`manager: null`） | ✅ 启动成功，绑定 data_dir 独占锁 |
-| `GET /healthz` | ✅ `{"ok":true,"protocol_version":"1.0.0","service":"rvbench-worker"}` |
+| `GET /healthz` | ✅ `{"ok":true,"protocol_version":"v0.1.0-alpha.0","service":"rvbench-worker"}` |
 | `GET /capabilities` | ✅ `backend="k3"`、`board_id="K3-1-32G"`、**`runtimes=["llvm"]`**（ready=true, version 0.2.0）、`slots=[{runtime:llvm,context:x100},{…,context:a100}]`；`environment` 无 `default_implementation`/`implementations`（C4） |
 | `POST /jobs` native-c `add` performance（runtime=llvm，shape=[4096]） | ✅ `state=done`、`evaluation.details.correct=true` |
 | `samples_ms`（W71 后） | `[0.0018, 0.0013, 0.0014, 0.0014, 0.0013, 0.0013, 0.0013, 0.0014, 0.0013, 0.0013]` 量级 |

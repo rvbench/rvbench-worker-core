@@ -72,6 +72,7 @@ async fn health_capabilities_and_flags() {
         health["protocol_version"],
         rvbench_worker_contract::protocol_version()
     );
+    assert_eq!(health["protocol_version"], "v0.1.0-alpha.0");
     assert_eq!(health["worker_id"], support::WORKER_ID);
 
     let (status, body) = call(&router, "GET", "/capabilities", None).await;
@@ -319,4 +320,113 @@ async fn public_case_keeps_shape_seed_and_logs() {
     );
 
     execution.abort();
+}
+
+/// Q3 契约校验：`worker-openapi.yaml` 声明的 14 条路由必须与 `http.rs` 实现逐条一致，
+/// 且每条路由都在真实 axum Router 中可达（非 405 METHOD_NOT_ALLOWED / 路由 404）；
+/// 同时确认 L4 `/jobs/{id}/trace` 在真实 Router 中返回 404（未注册）。
+#[tokio::test]
+async fn worker_openapi_matches_http_router_implementation() {
+    use std::collections::BTreeSet;
+
+    let spec: Value = serde_json::from_str(rvbench_worker_contract::WORKER_HTTP_SPEC)
+        .expect("worker-openapi.yaml must parse");
+    let mut spec_ops = BTreeSet::<(String, String)>::new();
+    for (path, item) in spec["paths"].as_object().expect("paths object") {
+        for (method, _) in item.as_object().expect("path item object") {
+            if matches!(
+                method.as_str(),
+                "get" | "post" | "put" | "patch" | "delete" | "head" | "options"
+            ) {
+                spec_ops.insert((method.to_ascii_uppercase(), path.clone()));
+            }
+        }
+    }
+
+    // 1. 直接解析 crates/worker-engine/src/http.rs 的 router() 注册调用，防源码新增/删改路由后漏更新契约。
+    let http_src = include_str!("../src/http.rs");
+    let router_start = http_src
+        .find("pub fn router(")
+        .expect("router() must exist in http.rs");
+    let router_end = http_src[router_start..]
+        .find(".with_state(worker)")
+        .expect("router() must end with .with_state(worker)");
+    let router_body = &http_src[router_start..router_start + router_end];
+    let mut source_ops = BTreeSet::<(String, String)>::new();
+    let mut rest = router_body;
+    while let Some(idx) = rest.find(".route(") {
+        rest = &rest[idx + 7..];
+        let close = rest.find(")\n").unwrap_or(rest.len());
+        let stmt = &rest[..close];
+        let first_q = stmt.find('"').expect("route path start quote");
+        let after_q = &stmt[first_q + 1..];
+        let second_q = after_q.find('"').expect("route path end quote");
+        let path = &after_q[..second_q];
+        if path.starts_with("/flags") {
+            continue;
+        }
+        let handlers = &after_q[second_q + 1..];
+        for (fn_name, method) in [
+            ("get(", "GET"),
+            ("post(", "POST"),
+            ("put(", "PUT"),
+            ("patch(", "PATCH"),
+            ("delete(", "DELETE"),
+        ] {
+            if handlers.contains(fn_name) {
+                source_ops.insert((method.to_string(), path.to_string()));
+            }
+        }
+    }
+
+    let const_ops: BTreeSet<(String, String)> = rvbench_worker_engine::http::CONTRACT_OPERATIONS
+        .iter()
+        .map(|(m, p)| ((*m).to_string(), (*p).to_string()))
+        .collect();
+    assert_eq!(
+        spec_ops.len(),
+        14,
+        "worker-openapi.yaml must cover 14 operations"
+    );
+    assert_eq!(
+        spec_ops, source_ops,
+        "worker-openapi.yaml paths must match non-flags routes registered in http.rs::router()"
+    );
+    assert_eq!(
+        spec_ops, const_ops,
+        "CONTRACT_OPERATIONS must match worker-openapi.yaml"
+    );
+
+    // 2. 在真实 Router 上逐条探测 14 条操作均已注册（方法合法，无 405 Method Not Allowed），
+    //    并确认未注册的 /jobs/{id}/trace 返回 404。
+    let data = Scratch::new("http-openapi-routes");
+    let worker = build_worker(&data);
+    let router = router(worker.executor());
+    for (method, path) in &spec_ops {
+        let concrete = path.replace("{id}", "nonexistent-job-id");
+        let body = if method == "POST" {
+            Some(json!({}))
+        } else {
+            None
+        };
+        let (status, _) = call(&router, method, &concrete, body).await;
+        assert_ne!(
+            status,
+            StatusCode::METHOD_NOT_ALLOWED,
+            "route {method} {path} returned 405"
+        );
+        if !path.contains("{id}") {
+            assert_ne!(
+                status,
+                StatusCode::NOT_FOUND,
+                "static route {method} {path} returned 404"
+            );
+        }
+    }
+    let (trace_status, _) = call(&router, "GET", "/jobs/nonexistent-job-id/trace", None).await;
+    assert_eq!(
+        trace_status,
+        StatusCode::NOT_FOUND,
+        "L4 /trace must not be routed"
+    );
 }

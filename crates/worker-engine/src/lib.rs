@@ -135,8 +135,10 @@ impl WorkerBuilder {
         let flags = Flags::parse(&config.flags, Some(&data_dir))
             .map_err(|error| anyhow!("invalid flags: {error}"))?;
         let limits = ExecutionLimits::from_flags(&flags, config.capacity);
-        // W51：把同一份 effective flags 交给 /flags 路由（HTTP 视图含 config 层与真实 source）。
-        http::install_flags(&data_dir, flags.clone());
+        // W51 + P0-3：同一份 SharedFlags 同时交给 /flags 路由与 Executor，
+        // 确保 runtime 类 flag（accept_direct / stderr_tail_chars）即时热生效。
+        let shared_flags: http::SharedFlags = Arc::new(std::sync::Mutex::new(flags.clone()));
+        http::install_shared_flags(&data_dir, shared_flags.clone());
 
         // 旧 worker 的两段 environment 摘要：worker 自带 compiler + evaluator，
         // 以及部署配置的稳定摘要（用于区分"同一块板的不同配置"）。
@@ -172,14 +174,17 @@ impl WorkerBuilder {
         let store = executor::with_console_observer(store, console.clone(), base)
             .map_err(|error| anyhow!(error.1))?;
         let pipeline = Arc::new(pipeline);
-        let executor = Arc::new(Executor::new(
-            data_dir.clone(),
-            store,
-            console.clone(),
-            pipeline.clone(),
-            identity.clone(),
-            limits,
-        ));
+        let executor = Arc::new(
+            Executor::new(
+                data_dir.clone(),
+                store,
+                console.clone(),
+                pipeline.clone(),
+                identity.clone(),
+                limits,
+            )
+            .with_flags(shared_flags),
+        );
 
         let control = match config.manager.as_deref() {
             Some(manager) if !manager.trim().is_empty() => {

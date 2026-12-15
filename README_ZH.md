@@ -9,7 +9,7 @@ English | [简体中文](README_ZH.md)
 rvbench worker 的**单上游仓库**：一个 virtual workspace，同时承载跨服务共享的 wire 合同与存储、
 厂家无关的 worker 引擎、两个接口 crate、CLI 与静态控制台，以及各厂家 fork 扩展的厂家骨架。
 
-## alpha 运行时架构（wire 合同 1.5.0）
+## alpha 运行时架构（wire 协议 `v0.1.0-alpha.0`）
 
 runtime 侧已从 worker 中拆出：本仓是**通用 RISC-V worker** 内核，**不携带任何具体 runtime 实现**
 （没有 llvm/triton/spine driver）。runtime 实现位于兄弟仓 `runtime-spine-runtime`（如
@@ -17,7 +17,7 @@ runtime 侧已从 worker 中拆出：本仓是**通用 RISC-V worker** 内核，
 
 版本锚点（按代码中的定义）：
 
-- **wire 合同 `1.5.0`** —— `crates/worker-contract/openapi.json` 的 `info.version`。
+- **wire 合同 `v0.1.0-alpha.0`** —— `crates/worker-contract/openapi.json`（`info.version`，纯 `components/schemas`、`paths: {}`）与 `crates/worker-contract/worker-openapi.yaml`（14 条 Worker HTTP 路由）；`WorkerRegistration.protocol_version` 仅接受 `v0.1.0-alpha.0`。
 - **runtime 协议标识 `rvbench-runtime/0.1.0-alpha`** —— `crates/runtime-interface/src/program.rs`
   的 `PROTOCOL`；result schema 为 `rvbench-run-result/0.1.0-alpha`（`RESULT_SCHEMA`）。
 - 文档内部仍把这个 alpha 里程碑叫 **rev4**（见 `docs/CHANGELOG-alpha.md`、
