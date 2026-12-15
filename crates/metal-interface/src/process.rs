@@ -21,6 +21,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// 单个输出流的默认保留上限（256 KiB，FINAL §5.3 limits / §9.2）。
+pub const DEFAULT_LIMIT_BYTES: usize = 256 * 1024;
+
 /// 单个输出流的保留上限（字节）。默认 256 KiB / 256 KiB（FINAL §5.3 limits / §9.2）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct OutputLimits {
@@ -39,8 +42,8 @@ impl OutputLimits {
 impl Default for OutputLimits {
     fn default() -> Self {
         Self {
-            stdout: 256 * 1024,
-            stderr: 256 * 1024,
+            stdout: DEFAULT_LIMIT_BYTES,
+            stderr: DEFAULT_LIMIT_BYTES,
         }
     }
 }

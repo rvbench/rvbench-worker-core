@@ -22,16 +22,38 @@ pub mod profile;
 pub mod testing;
 
 pub use capture::{
-    Capture, CaptureBudget, ClusterCapture, CounterValue, DerivedValue, MAX_CAPTURE_SAMPLES,
+    Capture, CaptureBudget, CaptureScope, ClusterCapture, CounterValue, DerivedValue,
+    MAX_CAPTURE_SAMPLES,
 };
 pub use chip::{ChipDescriptor, ChipId, ChipStatus};
 pub use machine::{
     Affinity, AffinityPlan, AffinityRequest, CommandHost, Deadline, HostFacts, Invocation, Metal,
 };
-pub use process::{OutputLimits, ProcessOutput};
+pub use process::{DEFAULT_LIMIT_BYTES, OutputLimits, ProcessOutput};
 pub use profile::{
-    BoardProfile, BoardProperties, Cluster, ClusterKind, ContextDecl, CounterDecl, CpuFacts,
-    DerivedDecl, ExecutionSet, IdentitySet, MeasurementSet, PmuFacts, ProfileError, Requirement,
-    ToolchainSet, TopologySet, unmet,
+    AffinityDecl, BoardProfile, BoardProperties, Cluster, ClusterKind, ContextDecl, CounterDecl,
+    CpuFacts, DerivedDecl, ExecutionSet, IdentitySet, MeasurementSet, PhysicalCluster, PmuFacts,
+    ProfileError, Requirement, ToolchainSet, TopologySet, unmet,
 };
 pub use testing::FakeMetal;
+
+#[cfg(test)]
+mod reexport_tests {
+    use crate::{AffinityDecl, CaptureScope, DEFAULT_LIMIT_BYTES, OutputLimits, PhysicalCluster};
+
+    #[test]
+    fn top_level_reexports_are_accessible() {
+        assert_eq!(DEFAULT_LIMIT_BYTES, 256 * 1024);
+        assert_eq!(OutputLimits::default().stdout, DEFAULT_LIMIT_BYTES);
+        assert_eq!(OutputLimits::default().stderr, DEFAULT_LIMIT_BYTES);
+        let _scope = CaptureScope::default();
+        let _affinity = AffinityDecl {
+            cluster: None,
+            ai_thread: false,
+        };
+        let _pc = PhysicalCluster {
+            id: "c0".into(),
+            cpus: vec![0],
+        };
+    }
+}
