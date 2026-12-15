@@ -437,16 +437,13 @@ pub struct WorkerRegistration {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, Default)]
 pub enum WorkerRegistrationProtocolVersion {
     #[default]
-    #[serde(rename = "1.0.0")]
-    Variant100,
-    #[serde(rename = "1.5.0")]
-    Variant150,
+    #[serde(rename = "v0.1.0-alpha.0")]
+    VariantV010Alpha0,
 }
 impl WorkerRegistrationProtocolVersion {
     pub fn as_str(&self) -> &'static str {
         match self {
-            Self::Variant100 => "1.0.0",
-            Self::Variant150 => "1.5.0",
+            Self::VariantV010Alpha0 => "v0.1.0-alpha.0",
         }
     }
 }

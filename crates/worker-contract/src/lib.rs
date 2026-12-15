@@ -23,6 +23,8 @@ pub mod json;
 pub use json::{load_json, parse_json, spec_digest};
 
 pub const SPEC: &str = include_str!("../openapi.json");
+/// Worker HTTP 14 条业务/可观测路由 OpenAPI 3.1.0 契约正本（不含 `/flags/*` 与 `/ui`）。
+pub const WORKER_HTTP_SPEC: &str = include_str!("../worker-openapi.yaml");
 /// Wire protocol version declared in `openapi.json` (`info.version`), parsed once from `SPEC`.
 pub fn protocol_version() -> &'static str {
     static VERSION: OnceLock<String> = OnceLock::new();
@@ -647,7 +649,7 @@ mod runtime_admission {
             "direct_active": 0,
             "ready": true,
             "environment": {},
-            "protocol_version": "1.0.0",
+            "protocol_version": "v0.1.0-alpha.0",
             "contexts": [{"id": "x100", "cpus": "0-7"}, {"id": "a100", "cpus": "8-15", "ai_thread": true}],
             "runtimes": runtimes,
             "slots": slots

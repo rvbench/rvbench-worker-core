@@ -154,30 +154,45 @@ fn worker_claim_request_and_claim_view_accept_open_backend_ids() {
 }
 
 #[test]
-fn worker_registration_protocol_version_accepts_1_0_0_and_1_5_0() {
-    // U3：放宽 WorkerRegistration.protocol_version，同时兼容旧节点 1.0.0 与当前 wire 1.5.0。
-    assert_eq!(protocol_version(), "1.5.0");
-    for (ver, expected) in [
-        ("1.0.0", WorkerRegistrationProtocolVersion::Variant100),
-        ("1.5.0", WorkerRegistrationProtocolVersion::Variant150),
-    ] {
-        let mut worker: Value =
-            serde_json::from_str(include_str!("../examples/worker.json")).unwrap();
-        worker["protocol_version"] = json!(ver);
-        validate("WorkerRegistration", &worker)
-            .unwrap_or_else(|e| panic!("WorkerRegistration protocol_version={ver} must pass: {e}"));
-        let parsed: WorkerRegistration = serde_json::from_value(worker).unwrap();
-        assert_eq!(parsed.protocol_version, expected);
-        assert_eq!(parsed.protocol_version.as_str(), ver);
-    }
+fn worker_registration_protocol_version_accepts_only_v0_1_0_alpha_0() {
+    // Q1 拍板：WorkerRegistration.protocol_version 收紧为仅允许 v0.1.0-alpha.0，拒绝旧版 1.0.0 / 1.5.0。
+    assert_eq!(protocol_version(), "v0.1.0-alpha.0");
+    assert_eq!(
+        WorkerRegistrationProtocolVersion::default(),
+        WorkerRegistrationProtocolVersion::VariantV010Alpha0
+    );
+    let mut worker: Value = serde_json::from_str(include_str!("../examples/worker.json")).unwrap();
+    worker["protocol_version"] = json!("v0.1.0-alpha.0");
+    validate("WorkerRegistration", &worker).unwrap_or_else(|e| {
+        panic!("WorkerRegistration protocol_version=v0.1.0-alpha.0 must pass: {e}")
+    });
+    let parsed: WorkerRegistration = serde_json::from_value(worker).unwrap();
+    assert_eq!(
+        parsed.protocol_version,
+        WorkerRegistrationProtocolVersion::VariantV010Alpha0
+    );
+    assert_eq!(parsed.protocol_version.as_str(), "v0.1.0-alpha.0");
 
-    for bad in ["", "0.9.0", "2.0.0", "1.5"] {
+    for bad in [
+        "",
+        "1.0.0",
+        "1.5.0",
+        "0.9.0",
+        "2.0.0",
+        "1.5",
+        "0.1.0-alpha.0",
+        "v0.1.0-alpha",
+    ] {
         let mut worker: Value =
             serde_json::from_str(include_str!("../examples/worker.json")).unwrap();
         worker["protocol_version"] = json!(bad);
         assert!(
             validate("WorkerRegistration", &worker).is_err(),
-            "WorkerRegistration must reject protocol_version={bad:?}"
+            "WorkerRegistration schema must reject protocol_version={bad:?}"
+        );
+        assert!(
+            serde_json::from_value::<WorkerRegistration>(worker).is_err(),
+            "WorkerRegistration serde must reject protocol_version={bad:?}"
         );
     }
 }

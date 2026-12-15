@@ -2,7 +2,8 @@
 
 rvbench 的共享 wire 合同 crate。它是跨服务边界的唯一事实来源，负责：
 
-- **OpenAPI 正本（SSOT）**：`openapi.json` 是控制面 wire 模型的唯一正本（`1.5.0`），`SPEC` 常量在编译期嵌入；`rvbench/contracts/api/openapi.json` 与 `rvbench-cli/contracts/api/openapi.json` 均为只读镜像，`rvbench-official-manager/contract/openapi.yaml` 通过 raw URL `$ref` 直接引用本文件。
+- **OpenAPI 正本（SSOT）**：`openapi.json` 是控制面 wire 模型的唯一正本（`v0.1.0-alpha.0`，纯 `components/schemas`、`paths: {}`；`WorkerRegistration.protocol_version` 仅接受 `v0.1.0-alpha.0`），`SPEC` 常量在编译期嵌入；`rvbench/contracts/api/openapi.json` 与 `rvbench-cli/contracts/api/openapi.json` 均为只读镜像，`rvbench-official-manager/contract/openapi.yaml` 通过 raw URL `$ref` 直接引用本文件。
+- **Worker HTTP 路由契约正本**：`worker-openapi.yaml` 定义 Worker 服务端 14 条业务与可观测 HTTP 端点（不含 `/flags/*`、`/ui` 与禁止暴露的 L4 `/trace`），编译期嵌入为 `WORKER_HTTP_SPEC`，同步分发至 `rvbench/contracts/api/worker-openapi.yaml` 与 `rvbench-cli/contracts/api/worker-openapi.yaml`。
 - **生成类型**：`generated/types.rs` 由 `openapi-to-rust` 从 `openapi.json` 生成，禁止手改。
 - **JSON Schema 校验**：`validate` / `decode` 按 schema 名称校验任意 JSON 值。
 - **canonical JSON / SHA-256**：`json` 模块提供稳定序列化与摘要（`digest`、`spec_digest`）。

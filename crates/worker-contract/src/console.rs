@@ -13,10 +13,18 @@ pub struct LeaseView {
     pub acknowledged: bool,
     pub deadline: f64,
 }
+#[derive(Clone, Default)]
+pub struct HwMetricSnapshot {
+    pub ipc: Option<f64>,
+    pub stall_ratio: Option<f64>,
+    pub l1d_miss_rate: Option<f64>,
+    pub unstable: bool,
+}
 #[derive(Default)]
 pub struct View {
     pub results: Vec<ResultEntry>,
     pub ranking: Vec<RankingGroup>,
+    pub ranking_hw: BTreeMap<String, HwMetricSnapshot>,
     pub excluded: i64,
     pub workers: Vec<ObservedWorker>,
     pub leases: Vec<LeaseView>,
@@ -327,6 +335,22 @@ impl Console {
                 let mut ranked = json!({"job":row,"rank":0});
                 if let (Some(a), Some(b)) = (reference, ms) {
                     ranked["speedup"] = json!(a / b);
+                }
+                if let Some(hw) = r.evaluation.as_ref().and_then(|p| p.hardware.as_ref()) {
+                    let unstable = hw.unstable
+                        || hw
+                            .scope
+                            .cv_max
+                            .is_some_and(|cv| cv.is_finite() && cv > 0.10);
+                    v.ranking_hw.insert(
+                        r.job_id.clone(),
+                        HwMetricSnapshot {
+                            ipc: hw.derived.ipc.filter(|x| x.is_finite()),
+                            stall_ratio: hw.derived.stall_ratio.filter(|x| x.is_finite()),
+                            l1d_miss_rate: hw.derived.l1d_miss_rate.filter(|x| x.is_finite()),
+                            unstable,
+                        },
+                    );
                 }
                 latest.insert(key, (ordering, ranked));
             }
@@ -690,7 +714,8 @@ impl Console {
     pub fn leaderboard(&self, q: LeaderboardQuery) -> Result<LeaderboardPage, ApiError> {
         validate("LeaderboardQuery", &json!(q)).map_err(ApiError::bad)?;
         let v = self.snapshot();
-        let groups: Vec<_> = v
+        let metric = q.metric.unwrap_or_default();
+        let filtered: Vec<&RankingGroup> = v
             .ranking
             .iter()
             .filter(|g| {
@@ -699,7 +724,74 @@ impl Console {
                     && q.group_id.as_ref().is_none_or(|id| id == &g.group_id)
             })
             .collect();
-        Ok(serde_json::from_value(json!({"generated_at":seconds(),"groups":groups,"excluded":v.excluded,"policy":"same-board-and-environment; verified-in-run; latest-per-implementation; median-ascending"})).unwrap())
+        if metric == LeaderboardQueryMetric::Latency {
+            return Ok(serde_json::from_value(json!({
+                "generated_at": seconds(),
+                "groups": filtered,
+                "excluded": v.excluded,
+                "policy": "same-board-and-environment; verified-in-run; latest-per-implementation; median-ascending"
+            }))
+            .unwrap());
+        }
+        let descending = matches!(metric, LeaderboardQueryMetric::Ipc);
+        let mut excluded = v.excluded;
+        let mut groups: Vec<RankingGroup> = Vec::new();
+        for group in filtered {
+            let mut ranked: Vec<(f64, RankedResult)> = Vec::new();
+            for entry in &group.entries {
+                let value = v
+                    .ranking_hw
+                    .get(&entry.job.job_id)
+                    .filter(|hw| !hw.unstable)
+                    .and_then(|hw| match metric {
+                        LeaderboardQueryMetric::Ipc => hw.ipc,
+                        LeaderboardQueryMetric::StallRatio => hw.stall_ratio,
+                        LeaderboardQueryMetric::L1dMissRate => hw.l1d_miss_rate,
+                        LeaderboardQueryMetric::Latency => None,
+                    });
+                match value {
+                    Some(val) if val.is_finite() => ranked.push((val, entry.clone())),
+                    _ => excluded += 1,
+                }
+            }
+            if ranked.is_empty() {
+                continue;
+            }
+            ranked.sort_by(|a, b| {
+                let order = if descending {
+                    b.0.total_cmp(&a.0)
+                } else {
+                    a.0.total_cmp(&b.0)
+                };
+                order.then_with(|| a.1.job.job_id.cmp(&b.1.job.job_id))
+            });
+            let mut out_group = group.clone();
+            out_group.entries = ranked
+                .into_iter()
+                .enumerate()
+                .map(|(i, (_, mut entry))| {
+                    entry.rank = (i + 1) as i64;
+                    entry
+                })
+                .collect();
+            groups.push(out_group);
+        }
+        let policy = format!(
+            "same-board-and-environment; verified-in-run; latest-per-implementation; {}-{}; unstable-and-unmeasured-excluded",
+            metric.as_str(),
+            if descending {
+                "descending"
+            } else {
+                "ascending"
+            }
+        );
+        Ok(serde_json::from_value(json!({
+            "generated_at": seconds(),
+            "groups": groups,
+            "excluded": excluded,
+            "policy": policy
+        }))
+        .unwrap())
     }
 }
 pub async fn http_metrics(
@@ -857,6 +949,102 @@ mod tests {
         );
         for group in &v.ranking {
             validate("RankingGroup", &json!(group)).unwrap();
+        }
+    }
+    #[test]
+    fn leaderboard_metric_sorts_and_excludes_missing_or_unstable() {
+        let c = Console::new("worker", None);
+        let hw_fixture = |ipc: f64, stall: f64, miss: f64, cv: f64, unstable: bool| {
+            let mut v: Value =
+                serde_json::from_str(include_str!("../examples/hardware.json")).unwrap();
+            v["scope"]["cv_max"] = json!(cv);
+            v["derived"]["ipc"] = json!(ipc);
+            v["derived"]["stall_ratio"] = json!(stall);
+            v["derived"]["l1d_miss_rate"] = json!(miss);
+            v["unstable"] = json!(unstable);
+            serde_json::from_value(v).unwrap()
+        };
+        let mut fast_low_ipc = measured("A", "a");
+        fast_low_ipc.evaluation.as_mut().unwrap().hardware =
+            Some(hw_fixture(0.8, 0.35, 0.08, 0.02, false));
+        let mut slower_high_ipc = measured("A", "b");
+        slower_high_ipc
+            .evaluation
+            .as_mut()
+            .unwrap()
+            .details
+            .additional_properties
+            .insert("samples_ms".into(), json!([5, 7]));
+        slower_high_ipc.evaluation.as_mut().unwrap().hardware =
+            Some(hw_fixture(1.6, 0.15, 0.02, 0.03, false));
+        let mut unstable_job = measured("A", "c");
+        unstable_job.evaluation.as_mut().unwrap().hardware =
+            Some(hw_fixture(9.9, 0.01, 0.001, 0.25, true));
+        let missing_hw = measured("A", "d");
+        c.update(
+            vec![
+                (&fast_low_ipc, "direct"),
+                (&slower_high_ipc, "direct"),
+                (&unstable_job, "direct"),
+                (&missing_hw, "direct"),
+            ],
+            vec![],
+            vec![],
+            0,
+            0.,
+        );
+
+        // Latency (default): keeps all 4 entries, fastest first.
+        let lat = c
+            .leaderboard(LeaderboardQuery {
+                backend: None,
+                op: None,
+                group_id: None,
+                metric: None,
+            })
+            .unwrap();
+        assert_eq!(lat.groups.len(), 1);
+        assert_eq!(lat.groups[0].entries.len(), 4);
+        assert_eq!(lat.excluded, 0);
+
+        // IPC: descending, excludes missing_hw & unstable_job.
+        let ipc = c
+            .leaderboard(LeaderboardQuery {
+                backend: None,
+                op: None,
+                group_id: None,
+                metric: Some(LeaderboardQueryMetric::Ipc),
+            })
+            .unwrap();
+        assert_eq!(ipc.groups.len(), 1);
+        assert_eq!(ipc.groups[0].entries.len(), 2);
+        assert_eq!(ipc.excluded, 2);
+        assert_eq!(ipc.groups[0].entries[0].job.job_id, slower_high_ipc.job_id);
+        assert_eq!(ipc.groups[0].entries[0].rank, 1);
+        assert_eq!(ipc.groups[0].entries[1].job.job_id, fast_low_ipc.job_id);
+        assert_eq!(ipc.groups[0].entries[1].rank, 2);
+        assert!(ipc.policy.contains("ipc-descending"));
+
+        // stall_ratio & l1d_miss_rate: ascending.
+        for metric in [
+            LeaderboardQueryMetric::StallRatio,
+            LeaderboardQueryMetric::L1dMissRate,
+        ] {
+            let page = c
+                .leaderboard(LeaderboardQuery {
+                    backend: None,
+                    op: None,
+                    group_id: None,
+                    metric: Some(metric.clone()),
+                })
+                .unwrap();
+            assert_eq!(page.groups[0].entries.len(), 2);
+            assert_eq!(page.groups[0].entries[0].job.job_id, slower_high_ipc.job_id);
+            assert_eq!(page.groups[0].entries[1].job.job_id, fast_low_ipc.job_id);
+            assert!(
+                page.policy
+                    .contains(&format!("{}-ascending", metric.as_str()))
+            );
         }
     }
     #[tokio::test]
