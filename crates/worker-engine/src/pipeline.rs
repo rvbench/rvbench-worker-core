@@ -292,6 +292,8 @@ pub struct BuiltJob {
     pub request: JobRequest,
     /// 作业目录（绝对路径）。
     pub dir: PathBuf,
+    /// 本次 attempt 的 wire id（直接提交没有 assignment，为空串；由 executor 回填）。
+    pub attempt_id: String,
     /// runtime id。
     pub runtime_id: String,
     /// runtime 有效状态（stable/dev）。
@@ -881,6 +883,7 @@ impl Pipeline {
             invocation_env,
             request: request.clone(),
             dir,
+            attempt_id: String::new(),
             runtime_id,
             runtime_status: installed.status,
             runtime_backend: installed.backend,
@@ -1291,7 +1294,7 @@ impl Pipeline {
                             .file_name()
                             .map(|name| name.to_string_lossy().to_string())
                             .unwrap_or_default(),
-                        "",
+                        &built.attempt_id,
                         &built.dir,
                         Some(&metrics),
                         &capture,

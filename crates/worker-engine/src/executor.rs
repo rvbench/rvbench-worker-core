@@ -813,7 +813,8 @@ fn execute_one(
     let mut func_job = false;
     let mut smoke_seconds = 0.0_f64;
     let outcome: Result<(), JobFailure> = (|| {
-        let built = pipeline.build(&record.request, &dir)?;
+        let mut built = pipeline.build(&record.request, &dir)?;
+        built.attempt_id = record.attempt_id.clone().unwrap_or_default();
         timings.compiler = Some(phase_start.elapsed().as_secs_f64());
         let compilation = pipeline.compilation_phase(&built).map_err(|error| {
             JobFailure::run(
