@@ -1603,7 +1603,7 @@ fn runtime_deferred(runtime: &RuntimeDecl, _provider: &dyn RuntimeProvider) -> b
         .toolchain
         .as_ref()
         .and_then(|toolchain| toolchain.additional_properties.get("deferred_compilation"))
-        .map(|value| value == "true")
+        .map(|value| value.trim().eq_ignore_ascii_case("true"))
         .unwrap_or(false)
 }
 
@@ -1619,7 +1619,7 @@ impl RuntimeDeclExt for RuntimeDecl {
         self.toolchain
             .as_ref()
             .and_then(|toolchain| toolchain.additional_properties.get("max_threads"))
-            .and_then(|value| value.parse::<u8>().ok())
+            .and_then(|value| value.trim().parse::<u8>().ok())
             .filter(|threads| (1..=8).contains(threads))
             .unwrap_or(MAX_THREADS)
     }
