@@ -283,14 +283,14 @@ impl Control {
                     self.manager, assignment.assignment_id
                 )
             };
-            if self
-                .manager_post(endpoint, &ack)
-                .send()
-                .await?
-                .status()
-                .is_success()
-                && !job.acknowledged
-            {
+            let status = self.manager_post(endpoint, &ack).send().await?.status();
+            if !status.is_success() {
+                eprintln!(
+                    "cluster: {} for job {} returned HTTP {status}",
+                    if job.acknowledged { "renew" } else { "ack" },
+                    job.record.job_id
+                );
+            } else if !job.acknowledged {
                 self.executor
                     .acknowledge(&job.record.job_id)
                     .await
@@ -313,11 +313,17 @@ impl Control {
                 )
                 .send()
                 .await?;
-            if response.status().is_success() {
+            let status = response.status();
+            if status.is_success() {
                 self.executor
                     .drop_event(&event.event_id)
                     .await
                     .map_err(api_error)?;
+            } else {
+                eprintln!(
+                    "cluster: outbox event {} rejected by manager: HTTP {status}",
+                    event.event_id
+                );
             }
         }
         Ok(())
