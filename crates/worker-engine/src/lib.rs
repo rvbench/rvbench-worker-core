@@ -103,8 +103,17 @@ impl WorkerBuilder {
     /// - `wire_backend` 能解析成 wire 的 `BackendId`；
     /// - `listen` / `url` / `worker_id` / `board_id` / `data_dir` / `kinds` / `delivery` 必填；
     /// - `data_dir` 加独占锁 `worker.lock`（同一个 data_dir 只能有一个进程）。
-    pub fn build(self) -> Result<Worker> {
+    pub fn build(mut self) -> Result<Worker> {
         validate_metal(self.metal.as_ref())?;
+        // flags 里的 hw.capture.* 是 restart 类部署 flag；必须在 assemble 之前
+        // 叠加到 config.hw 上，否则 `flags list` 显示的值与 pipeline 实际使用的
+        // HwConfig（来自 `hw` / `hw_metrics` 块）会不一致。
+        let pre_data_dir = self.config.data_dir.clone().ok_or_else(|| {
+            anyhow!("EngineConfig.data_dir is required: probe artefacts live under it")
+        })?;
+        let flags = Flags::parse(&self.config.flags, Some(&pre_data_dir))
+            .map_err(|error| anyhow!("invalid flags: {error}"))?;
+        self.config.hw = effective_hw(&flags, &self.config.hw);
         let Assembled {
             config,
             backend,
@@ -132,8 +141,6 @@ impl WorkerBuilder {
 
         // 同一个 data_dir 只能有一个 worker 进程，否则两个写者会互相覆盖状态。
         let lock = lock_data_dir(&data_dir)?;
-        let flags = Flags::parse(&config.flags, Some(&data_dir))
-            .map_err(|error| anyhow!("invalid flags: {error}"))?;
         let limits = ExecutionLimits::from_flags(&flags, config.capacity);
         // W51 + P0-3：同一份 SharedFlags 同时交给 /flags 路由与 Executor，
         // 确保 runtime 类 flag（accept_direct / stderr_tail_chars）即时热生效。
@@ -450,4 +457,60 @@ fn effective_allow_claim(flags: &Flags, config: &EngineConfig) -> bool {
             flag.as_bool().unwrap_or(config.allow_claim)
         }
     }
+}
+
+/// effective `HwConfig`：`flags` 里显式声明的 `hw.capture.*` 覆盖同名的
+/// `EngineConfig.hw` 字段；未声明的字段（以及 flags 不覆盖的 `per_runtime`）沿用
+/// 旧 `hw` 块，兼容只写 `hw` 的部署。`hw.capture.*` 都是 restart 类，所以这里
+/// 在装配期一次求值即可，不需要热更新路径。
+fn effective_hw(flags: &Flags, base: &HwConfig) -> HwConfig {
+    let mut hw = base.clone();
+    let configured = |key: FlagKey| flags.get(key).source() != flags::Source::Default;
+    let list = |key: FlagKey| -> Option<Vec<String>> {
+        if !configured(key) {
+            return None;
+        }
+        let flag = flags.get(key);
+        if flag.value().is_null() {
+            return Some(Vec::new());
+        }
+        flag.as_list().map(|items| {
+            items
+                .iter()
+                .filter_map(|item| item.as_str().map(str::to_string))
+                .collect()
+        })
+    };
+    if configured(FlagKey::HwCaptureEnabled)
+        && let Some(value) = flags.get(FlagKey::HwCaptureEnabled).as_bool()
+    {
+        hw.enabled = value;
+    }
+    if configured(FlagKey::HwCaptureSamples)
+        && let Some(value) = flags.get(FlagKey::HwCaptureSamples).as_i64()
+    {
+        hw.samples = value;
+    }
+    if configured(FlagKey::HwCaptureRepeatAboveMs)
+        && let Some(value) = flags.get(FlagKey::HwCaptureRepeatAboveMs).as_f64()
+    {
+        hw.repeat_above_ms = value;
+    }
+    if configured(FlagKey::HwCaptureBudgetMs)
+        && let Some(value) = flags.get(FlagKey::HwCaptureBudgetMs).as_f64()
+    {
+        hw.budget_ms = value;
+    }
+    if configured(FlagKey::HwCaptureTimeoutSecs)
+        && let Some(value) = flags.get(FlagKey::HwCaptureTimeoutSecs).as_i64()
+    {
+        hw.timeout_secs = value.max(1) as u64;
+    }
+    if let Some(value) = list(FlagKey::HwCaptureClusters) {
+        hw.clusters = (!value.is_empty()).then_some(value);
+    }
+    if let Some(value) = list(FlagKey::HwCaptureEvents) {
+        hw.events = (!value.is_empty()).then_some(value);
+    }
+    hw
 }
