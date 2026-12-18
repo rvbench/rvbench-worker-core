@@ -662,20 +662,23 @@ async fn job_logs(
             ));
         }
     };
-    let offset = query.offset.unwrap_or(0).min(bytes.len());
-    let limit = query.limit.unwrap_or(16 * 1024).clamp(1, 256 * 1024);
-    let end = (offset + limit).min(bytes.len());
-    let slice = &bytes[offset..end];
-    let content = String::from_utf8_lossy(slice).to_string();
+    // 日志里常有中文与编译诊断；按字节硬切会切在 UTF-8 序列中间。offset/limit 仍按
+    // 字节对外（与 manager 端 `/logs` 口径一致），两端吸附到字符边界，且 limit 至少
+    // 4 字节保证任何输入下 next_offset 都能前进。
+    let text = String::from_utf8_lossy(&bytes).into_owned();
+    let offset = floor_char_boundary(&text, query.offset.unwrap_or(0).min(text.len()));
+    let limit = query.limit.unwrap_or(16 * 1024).clamp(4, 256 * 1024);
+    let end = floor_char_boundary(&text, offset.saturating_add(limit).min(text.len()));
+    let content = &text[offset..end];
     Ok(Json(json!({
         "job_id": id,
         "stage": stage,
         "stream": stream,
         "offset": offset,
         "limit": limit,
-        "size_bytes": bytes.len(),
-        "truncated": end < bytes.len(),
-        "next_offset": if end < bytes.len() { Some(end) } else { None },
+        "size_bytes": text.len(),
+        "truncated": end < text.len(),
+        "next_offset": if end < text.len() { Some(end) } else { None },
         "content": content,
     })))
 }
@@ -685,6 +688,15 @@ fn state_text(state: &rvbench_worker_contract::JobState) -> String {
         .ok()
         .and_then(|value| value.as_str().map(str::to_owned))
         .unwrap_or_else(|| "unknown".to_string())
+}
+
+/// 不超过 `index` 的最大 UTF-8 字符边界。
+fn floor_char_boundary(text: &str, index: usize) -> usize {
+    let mut at = index.min(text.len());
+    while at > 0 && !text.is_char_boundary(at) {
+        at -= 1;
+    }
+    at
 }
 
 async fn metrics(State(worker): State<Arc<Executor>>) -> impl IntoResponse {
