@@ -63,6 +63,17 @@ pub fn build_result(record: &JobRecord, dir: &Path, environment: &Value) -> Valu
         .evaluation
         .as_ref()
         .and_then(|phase| phase.hardware.clone());
+    // 回放血缘由提交方写在 attributes 里（manager 的 /replay 会写 replayed_from /
+    // replay_mode）；worker 不从请求推到 job_id，但必须原样回显，否则 L1 永远丢血统。
+    let attr = |key: &str| {
+        request
+            .attributes
+            .as_ref()
+            .and_then(|attributes| attributes.additional_properties.get(key))
+            .and_then(Value::as_str)
+            .map(|value| json!(value))
+            .unwrap_or(Value::Null)
+    };
 
     json!({
         "schema_version": RESULT_SCHEMA,
@@ -70,10 +81,10 @@ pub fn build_result(record: &JobRecord, dir: &Path, environment: &Value) -> Valu
         "attempt_id": record.attempt_id.clone().unwrap_or_else(|| record.job_id.clone()),
         "attempt_seq": 1,
         "lineage": {
-            "parent_job_id": Value::Null,
-            "replayed_from": Value::Null,
-            "replay_mode": Value::Null,
-            "suite_run_id": Value::Null,
+            "parent_job_id": attr("parent_job_id"),
+            "replayed_from": attr("replayed_from"),
+            "replay_mode": attr("replay_mode"),
+            "suite_run_id": attr("suite_run_id"),
         },
         "verdict": {
             "state": state_text(record),
